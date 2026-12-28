@@ -60,7 +60,8 @@ jobs:
         working-directory: frontend
         run: npm audit --omit=dev
 
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes only full version tags, not a floating major tag.
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Audit backend dependencies
         working-directory: backend

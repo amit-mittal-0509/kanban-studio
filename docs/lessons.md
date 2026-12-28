@@ -93,3 +93,4 @@
 - `npm audit` findings deserve a look before you act. Most Next advisories concerned server features a static export does not use. Upgrading was still cheap, and it is the only way to keep the CI audit step meaningful.
 - A framework upgrade can bring stricter checks: a new hooks lint rule, and type-checking of test files during `next build`. Both found real gaps, including an untyped mock that hid a wrong argument count. Fix them rather than turning the checks off.
 - Pin GitHub Actions to the current major versions (checked through the GitHub API, not from memory), and run `actionlint` locally when the workflow cannot run before a push.
+- Check that an action's tag actually exists, not just its latest release. `astral-sh/setup-uv` publishes only full version tags (`v10.4.2`), so `@v10` failed the first CI run at "Set up job". `actionlint` does not catch this; `GET /repos/<owner>/<repo>/git/ref/tags/<tag>` does.
