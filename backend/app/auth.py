@@ -102,4 +102,5 @@ def require_user(request: Request) -> str:
     user_id = read_session_user(request.cookies.get(SESSION_COOKIE))
     if user_id is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    request.state.user_id = user_id  # for the request log
     return user_id

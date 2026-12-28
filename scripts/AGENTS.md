@@ -1,1 +1,1 @@
-This folder will contain start and stop scripts for Mac, PC and Linux
+Start, stop, backup, and restore scripts for macOS, Linux, and Windows. The macOS and Linux scripts are identical. Backup and restore run `python -m app.backup` inside the running `pm-app` container and copy files to and from `backups/`.

@@ -65,3 +65,31 @@
 - Store values from the identity provider at sign-in and refresh them each time, so a changed Google name or photo follows without a separate sync.
 - Google photo URLs can refuse requests that carry a referrer; use `referrerPolicy="no-referrer"` and an `onError` fallback so a broken image never leaves an empty circle.
 - Next's lint rule prefers `next/image`, but the static export has no image optimizer; a plain `img` with a one-line, explained lint exception is the simpler fit.
+
+## 12C: Audit trail (2026-12-28)
+
+- Record events in the same transaction as the change they describe. A rejected save then leaves no trace without any extra cleanup code, and the tests can prove it by counting rows.
+- Detect reorders by comparing only the items present both before and after. Comparing raw positions logs a false "reordered" every time something is deleted and the positions close up.
+- Store the titles in each event's details. The card or column may be deleted later, and an event that only holds an id cannot be read then.
+- Changing a URL (adding `?source=ai`) silently breaks Playwright routes that match the exact URL: `**/api/board` does not match `/api/board?source=ai`. The failed-save test timed out until the route matched on `url.pathname`. Search the tests for every URL you change.
+- An input that saves on every keystroke floods both the server and the audit log. Saving on blur or Enter also fixed an older bug: clearing a column title used to send an invalid save.
+- `tsc --noEmit` reports errors in test files because they use Vitest globals without type declarations. This was already the case before 12C (same errors on the unchanged tree), and the build and lint are unaffected. Check that a type error is new before chasing it.
+- In Windows PowerShell 5.1, redirecting a script's output (`*> $null`) while `$ErrorActionPreference = "Stop"` turns docker's progress output on stderr into a terminating error. Run the start script as its own process, without the redirect.
+
+## Fix: header layout (2026-12-28)
+
+- Look at layout at several widths before changing it. At 1440 px and wider the header looked fine; the problem only showed at 1280 px and below, which is a common laptop width.
+- Group related controls in one flex container so they wrap together. Separate items in a `flex-wrap justify-between` row wrap one by one and leave uneven gaps.
+- A `flex-1` item starts with a basis of 0, so it never makes the row wrap; it just gets squeezed (the title became one word per line at 800 px). Give it a real basis (`basis-80`) when the row should wrap on small screens.
+- Test against realistic content. A long Google name and email made the badge much wider than the seeded `user`; mocking `/api/me` in a screenshot script showed this without a real Google account.
+- A layout change can break tests that click by position: the header's AI toggle now sat under the open sidebar. Click the control a person would use (the sidebar's own Close button).
+
+## 12D: Operations and security baseline (2026-12-28)
+
+- Base a CSP on what the build actually emits. The static export has fixed inline scripts, so hashing them at startup allows exactly those without `'unsafe-inline'`. Prove the policy both ways: zero violations across every browser test, and a broken page (6 violations) when the hashes are removed. That second check shows the listener catches problems.
+- Watch every logger, not just yours. Uvicorn's access log writes full URLs, including the Google callback's `code`. Log the path only, and turn the default access log off.
+- Docker's `HEALTHCHECK` waits a full `--interval` before its first check. `--start-interval` makes a fresh container report healthy within seconds, which CI needs.
+- Test destructive scripts somewhere other than the user's data. Backups only read, so they ran against the live app. The restore was proven in a fresh container with the same commands and compared row for row.
+- `npm audit` findings deserve a look before you act. Most Next advisories concerned server features a static export does not use. Upgrading was still cheap, and it is the only way to keep the CI audit step meaningful.
+- A framework upgrade can bring stricter checks: a new hooks lint rule, and type-checking of test files during `next build`. Both found real gaps, including an untyped mock that hid a wrong argument count. Fix them rather than turning the checks off.
+- Pin GitHub Actions to the current major versions (checked through the GitHub API, not from memory), and run `actionlint` locally when the workflow cannot run before a push.

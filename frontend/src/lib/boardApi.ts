@@ -79,8 +79,11 @@ export const fetchBoard = async (): Promise<BoardDocument> => {
   return await response.json() as BoardDocument;
 };
 
-export const saveBoard = async (document: BoardDocument): Promise<BoardDocument> => {
-  const response = await fetch("/api/board", {
+// Who made a change, for the activity log: the user directly, or a confirmed AI proposal.
+export type SaveSource = "user" | "ai";
+
+export const saveBoard = async (document: BoardDocument, source: SaveSource = "user"): Promise<BoardDocument> => {
+  const response = await fetch(source === "ai" ? "/api/board?source=ai" : "/api/board", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     credentials: "include",

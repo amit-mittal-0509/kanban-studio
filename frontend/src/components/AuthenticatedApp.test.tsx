@@ -9,7 +9,7 @@ const response = (ok: boolean, status = ok ? 200 : 401) => ({ ok, status }) as R
 const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as Response;
 const boardDocument = { user: { id: "user", username: "user" }, board: { id: "board-user", userId: "user", version: 0, columns: [{ id: "backlog", title: "Backlog", position: 0 }], cards: [] } } satisfies BoardDocument;
 
-type Backend = { session?: boolean; login?: Response; google?: boolean; profile?: Profile; onPut?: (init: RequestInit) => Response };
+type Backend = { session?: boolean; login?: Response; google?: boolean; profile?: Profile; onPut?: (url: string, init: RequestInit) => Response };
 const passwordProfile: Profile = { userId: "user", username: "user", name: "user", email: null, avatarUrl: null };
 
 // Answers each endpoint by URL, so the order of requests does not matter.
@@ -26,7 +26,7 @@ const stubBackend = ({ session = false, login = response(false), google = false,
       signedIn = false;
       return response(true);
     }
-    if (init?.method === "PUT" && onPut) return onPut(init);
+    if (init?.method === "PUT" && onPut) return onPut(url, init);
     return json(boardDocument);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -97,7 +97,8 @@ describe("AuthenticatedApp", () => {
     const savedVersions: number[] = [];
     stubBackend({
       session: true,
-      onPut: (init) => {
+      onPut: (url, init) => {
+        expect(url).toBe("/api/board");
         const document = JSON.parse(init.body as string) as BoardDocument;
         savedVersions.push(document.board.version);
         return json({ ...document, board: { ...document.board, version: document.board.version + 1 } });
@@ -106,7 +107,8 @@ describe("AuthenticatedApp", () => {
     const user = userEvent.setup();
 
     render(<AuthenticatedApp />);
-    await user.type(await screen.findByLabelText("Column title"), "ab");
+    await user.type(await screen.findByLabelText("Column title"), "a{Enter}");
+    await user.type(screen.getByLabelText("Column title"), "b{Enter}");
 
     await expect.poll(() => savedVersions).toEqual([0, 1]);
     expect(await screen.findByTestId("save-status")).toHaveTextContent("Saved");

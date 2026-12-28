@@ -6,12 +6,12 @@
 - `src/app/page.tsx` renders `AuthenticatedApp`. `layout.tsx` and `globals.css` define the shared page shell and styles.
 - `src/components/`:
   - `AuthenticatedApp` checks the session, loads the board, and switches between `SignInForm` and `KanbanBoard`.
-  - `KanbanBoard` wires board updates to drag and drop (`@dnd-kit`), `BoardHeader`, the columns, and `AiChatSidebar`.
+  - `KanbanBoard` wires board updates to drag and drop (`@dnd-kit`), `BoardHeader`, the columns, `ActivityPanel` (recent board changes), and `AiChatSidebar`.
   - `KanbanColumn`, `KanbanCard`, `KanbanCardPreview`, and `NewCardForm` render the board pieces.
 - `src/lib/`:
   - `kanban.ts` defines board types, demo data used by tests, and pure board updates (move, add/update/delete card, add/rename/delete column).
   - `useSavedBoard.ts` applies updates optimistically and saves them in order, exposing saving and error state.
-  - `authApi.ts`, `boardApi.ts`, and `aiApi.ts` wrap the backend API. `boardApi.ts` also converts between the API document and UI state; `aiApi.ts` applies confirmed AI proposals.
+  - `authApi.ts`, `boardApi.ts`, `aiApi.ts`, and `activityApi.ts` wrap the backend API; `activityApi.ts` also turns events into sentences. `boardApi.ts` also converts between the API document and UI state; `aiApi.ts` applies confirmed AI proposals.
 - Unit tests live beside source as `*.test.ts` / `*.test.tsx`; shared Vitest setup is in `src/test/`.
 - Browser tests are in `tests/` and use Playwright.
 

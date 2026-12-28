@@ -50,4 +50,12 @@ describe("saveBoard", () => {
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(BoardConflictError);
   });
+
+  it("labels AI saves in the URL and leaves user saves unlabelled", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => document });
+    vi.stubGlobal("fetch", fetchMock);
+    await saveBoard(document);
+    await saveBoard(document, "ai");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/board", "/api/board?source=ai"]);
+  });
 });

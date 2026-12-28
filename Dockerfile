@@ -39,4 +39,8 @@ COPY --from=backend-test /app/app ./app
 COPY --from=frontend-build /frontend/out ./app/static
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Python urllib, because the slim image has no curl. urlopen fails on a 503, which marks the container unhealthy.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --start-interval=2s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+# app.middleware logs each request without its query string, so uvicorn's access log (which includes it) is off.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

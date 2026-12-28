@@ -10,14 +10,16 @@ type Props = {
   saveError: boolean;
   conflict: boolean;
   aiOpen: boolean;
+  activityOpen: boolean;
   onRetrySave: () => void;
   onReload?: () => void;
   onAddColumn: (title: string) => void;
   onToggleAi: () => void;
+  onToggleActivity: () => void;
   onLogout?: () => void;
 };
 
-export const BoardHeader = ({ columns, profile, saving, saveError, conflict, aiOpen, onRetrySave, onReload, onAddColumn, onToggleAi, onLogout }: Props) => {
+export const BoardHeader = ({ columns, profile, saving, saveError, conflict, aiOpen, activityOpen, onRetrySave, onReload, onAddColumn, onToggleAi, onToggleActivity, onLogout }: Props) => {
   const [newColumnTitle, setNewColumnTitle] = useState("");
   const [addingColumn, setAddingColumn] = useState(false);
 
@@ -35,8 +37,8 @@ export const BoardHeader = ({ columns, profile, saving, saveError, conflict, aiO
 
   return (
     <header className="flex flex-col gap-6 rounded-[32px] border border-[var(--stroke)] bg-white/80 p-8 shadow-[var(--shadow)] backdrop-blur">
-      <div className="flex flex-wrap items-start justify-between gap-6">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-6 lg:flex-nowrap">
+        <div className="min-w-0 flex-1 basis-80">
           <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gray-text)]">
             Single Board Kanban
           </p>
@@ -48,7 +50,7 @@ export const BoardHeader = ({ columns, profile, saving, saveError, conflict, aiO
             and capture quick notes without getting buried in settings.
           </p>
         </div>
-        <div className="rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-5 py-4">
+        <div className="shrink-0 rounded-2xl border border-[var(--stroke)] bg-[var(--surface)] px-5 py-4">
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[var(--gray-text)]">
             Focus
           </p>
@@ -56,25 +58,33 @@ export const BoardHeader = ({ columns, profile, saving, saveError, conflict, aiO
             One board. {columns.length} columns.
           </p>
         </div>
-        {profile && (
-          <div className="flex items-center gap-3" aria-label="Signed-in user" role="group">
-            <UserAvatar name={profile.name} avatarUrl={profile.avatarUrl} />
-            <div className="leading-tight">
-              <p className="text-sm font-semibold text-[var(--navy-dark)]">{profile.name}</p>
-              {profile.email && profile.email !== profile.name && <p className="text-xs text-[var(--gray-text)]">{profile.email}</p>}
-            </div>
+        {/* One block, so the account and the actions wrap together instead of one by one. */}
+        <div className="ml-auto flex shrink-0 flex-col items-end gap-4">
+          <div className="flex items-center gap-4">
+            {profile && (
+              <div className="flex items-center gap-3" aria-label="Signed-in user" role="group">
+                <UserAvatar name={profile.name} avatarUrl={profile.avatarUrl} />
+                <div className="leading-tight">
+                  <p className="text-sm font-semibold text-[var(--navy-dark)]">{profile.name}</p>
+                  {profile.email && profile.email !== profile.name && <p className="text-xs text-[var(--gray-text)]">{profile.email}</p>}
+                </div>
+              </div>
+            )}
+            {onLogout && (
+              <button
+                className="rounded-xl border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)] transition hover:border-[var(--secondary-purple)] hover:text-[var(--secondary-purple)]"
+                onClick={onLogout}
+                type="button"
+              >
+                Log out
+              </button>
+            )}
           </div>
-        )}
-        {onLogout && (
-          <button
-            className="rounded-xl border border-[var(--stroke)] px-4 py-3 text-sm font-semibold text-[var(--navy-dark)] transition hover:border-[var(--secondary-purple)] hover:text-[var(--secondary-purple)]"
-            onClick={onLogout}
-            type="button"
-          >
-            Log out
-          </button>
-        )}
-        <button type="button" aria-expanded={aiOpen} aria-controls="ai-chat-panel" onClick={onToggleAi} className="rounded-xl bg-[var(--secondary-purple)] px-4 py-3 text-sm font-semibold text-white">{aiOpen ? "Close AI assistant" : "AI assistant"}</button>
+          <div className="flex items-center gap-3">
+            <button type="button" aria-expanded={activityOpen} aria-controls="activity-panel" onClick={onToggleActivity} className="rounded-xl border border-[var(--stroke)] px-4 py-3 text-sm font-semibold text-[var(--primary-blue)]">{activityOpen ? "Hide activity" : "Activity"}</button>
+            <button type="button" aria-expanded={aiOpen} aria-controls="ai-chat-panel" onClick={onToggleAi} className="rounded-xl bg-[var(--secondary-purple)] px-4 py-3 text-sm font-semibold text-white">{aiOpen ? "Close AI assistant" : "AI assistant"}</button>
+          </div>
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-3" aria-live="polite">
         <span role="status" data-testid="save-status" className="text-sm text-[var(--gray-text)]">{saving ? "Saving board…" : saveError ? "" : "Saved"}</span>

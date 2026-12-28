@@ -11,7 +11,13 @@ const replaceBoard = async (document: BoardDocument) => {
   const response = await api.put("/api/board", { data: { ...document, board: { ...document.board, version: board.version } } });
   expect(response.ok()).toBe(true);
 };
-test.beforeEach(async ({ playwright, baseURL }) => {
+let cspViolations: string[];
+test.beforeEach(async ({ playwright, baseURL, page }) => {
+  // Every flow must work under the server's Content-Security-Policy; Chromium reports blocked content as console errors.
+  cspViolations = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("Content Security Policy")) cspViolations.push(message.text());
+  });
   api = await playwright.request.newContext({ baseURL: baseURL?.replace("localhost", "127.0.0.1") });
   await api.post("/api/login", { data: { username: "user", password: "password" } });
   original = await (await api.get("/api/board")).json() as BoardDocument;
@@ -20,6 +26,7 @@ test.beforeEach(async ({ playwright, baseURL }) => {
 test.afterEach(async () => {
   await replaceBoard(original);
   await api.dispose();
+  expect(cspViolations).toEqual([]);
 });
 const signIn = async (page: Page) => {
   await page.goto("/");
@@ -72,6 +79,14 @@ test("loads the four standard columns", async ({ page }) => {
   await signIn(page);
   await expect(page.locator('[data-testid^="column-"]')).toHaveCount(4);
 });
+test("serves security headers and a health check", async ({ page }) => {
+  const response = await page.goto("/");
+  const headers = response?.headers() ?? {};
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(headers["content-security-policy"]).toMatch(/script-src 'self' 'sha256-/);
+  expect(headers["x-content-type-options"]).toBe("nosniff");
+  expect((await api.get("/api/health")).status()).toBe(200);
+});
 test("persists card creation and editing after reload", async ({ page }) => {
   await signIn(page);
   await addCard(page);
@@ -92,6 +107,7 @@ test("persists card creation and editing after reload", async ({ page }) => {
 test("persists column rename, add, and delete after reload", async ({ page }) => {
   await signIn(page);
   await page.getByLabel("Column title").first().fill("To do");
+  await page.getByLabel("Column title").first().press("Enter");
   await expect(page.getByTestId("save-status")).toHaveText("Saved");
   await page.getByRole("button", { name: "Add column" }).click();
   await page.getByLabel("New column title").fill("QA");
@@ -135,6 +151,23 @@ test("AI proposal changes the board only after confirmation and persists", async
   await expect(proposedCard).toBeVisible();
 });
 
+test("activity lists user and AI changes, newest first", async ({ page }) => {
+  await signIn(page);
+  await page.getByLabel("Column title").first().fill("Ideas");
+  await page.getByLabel("Column title").first().press("Enter");
+  await expect(page.getByTestId("save-status")).toHaveText("Saved");
+  await openAiWithProposal(page, "AI logged card");
+  await page.getByRole("button", { name: "Confirm and apply" }).click();
+  await expect(page.getByRole("region", { name: "AI proposed changes" })).toHaveCount(0);
+  await page.getByRole("complementary", { name: "AI project assistant" }).getByRole("button", { name: "Close AI assistant" }).click();
+
+  await page.getByRole("button", { name: "Activity" }).click();
+  const items = page.getByRole("region", { name: "Activity" }).getByRole("listitem");
+  await expect(items.nth(0)).toContainText('AICreated card "AI logged card" in Ideas');
+  await expect(items.nth(1)).toContainText('Renamed column "Backlog" to "Ideas"');
+  await expect(items.nth(1)).not.toContainText("AI");
+});
+
 test("discarding an AI proposal leaves the board unchanged", async ({ page }) => {
   await signIn(page);
   await openAiWithProposal(page, "AI discarded card");
@@ -157,14 +190,15 @@ test("AI chat reports provider errors and keeps the prompt", async ({ page }) =>
 test("failed proposal saves remain reviewable", async ({ page }) => {
   await signIn(page);
   await openAiWithProposal(page, "AI retry card");
-  await page.route("**/api/board", async (route) => {
+  const boardSaves = (url: URL) => url.pathname === "/api/board";
+  await page.route(boardSaves, async (route) => {
     if (route.request().method() === "PUT") await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "save failed" }) });
     else await route.continue();
   });
   await page.getByRole("button", { name: "Confirm and apply" }).click();
   await expect(page.getByText("Could not save the proposed changes. You can retry or discard them.", { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "AI proposed changes" })).toBeVisible();
-  await page.unroute("**/api/board");
+  await page.unroute(boardSaves);
   await page.getByRole("button", { name: "Confirm and apply" }).click();
   await expect(page.getByRole("region", { name: "AI proposed changes" })).toHaveCount(0);
   await page.reload();

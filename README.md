@@ -10,6 +10,14 @@ Optional: Google sign-in for allowlisted emails, with one board per Google accou
 
 Board data is stored in the SQLite database at `/app/data/pm.sqlite3` inside the `pm-data` Docker volume.
 
+## Backup and restore
+
+With the app running, `sh scripts/backup-mac.sh` (or `backup-linux.sh`, or `powershell -ExecutionPolicy Bypass -File scripts/backup-windows.ps1`) writes a consistent snapshot of the database to `backups/pm-<date>-<time>.sqlite3`. Restore one with `sh scripts/restore-mac.sh backups/<file>.sqlite3` (or `restore-linux.sh`, or `powershell -ExecutionPolicy Bypass -File scripts/restore-windows.ps1 -BackupFile backups/<file>.sqlite3`). A restore first backs up the current data, checks the file, replaces the database, and applies any newer migrations; it brings back boards, accounts, and the activity log. Reload the browser afterwards and sign in again if asked. Backups contain password hashes and sessions, so keep them private; `backups/` is git-ignored.
+
+## Operations
+
+`GET /api/health` returns `{"status": "ok"}` when the database is reachable; the container's Docker health check uses it. The app logs one JSON line per request (method, path without query string, status, duration, user id) to the container log (`docker logs pm-app`). Responses carry a Content-Security-Policy and other security headers. AI requests are limited to 10 per user per minute (HTTP 429 beyond that). `.github/workflows/ci.yml` builds the image, runs all tests, and audits dependencies on GitHub.
+
 ## Example API
 
 `GET /api/hello` returns a JSON hello response.

@@ -1,3 +1,4 @@
+import { describe, expect, it } from "vitest";
 import { addCard, addColumn, deleteCard, deleteColumn, initialData, moveCard, renameColumn, updateCard, type Column } from "@/lib/kanban";
 
 describe("moveCard", () => {

@@ -14,6 +14,7 @@ import {
 import { BoardHeader } from "@/components/BoardHeader";
 import { KanbanColumn } from "@/components/KanbanColumn";
 import { KanbanCardPreview } from "@/components/KanbanCardPreview";
+import { ActivityPanel } from "@/components/ActivityPanel";
 import { AiChatSidebar } from "@/components/AiChatSidebar";
 import { applyProposal, type AiOperation } from "@/lib/aiApi";
 import {
@@ -27,13 +28,13 @@ import {
   updateCard,
   type BoardData,
 } from "@/lib/kanban";
-import { useSavedBoard } from "@/lib/useSavedBoard";
+import { useSavedBoard, type SaveBoard } from "@/lib/useSavedBoard";
 import type { Profile } from "@/lib/authApi";
 
 type Props = {
   initialBoard: BoardData;
   profile?: Profile;
-  onSaveBoard: (board: BoardData) => Promise<BoardData>;
+  onSaveBoard: SaveBoard;
   onLogout?: () => void;
   onReload?: () => void;
 };
@@ -42,6 +43,7 @@ export const KanbanBoard = ({ initialBoard, profile, onSaveBoard, onLogout, onRe
   const { board, saving, saveError, conflict, commit, retrySave } = useSavedBoard(initialBoard, onSaveBoard);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -55,7 +57,7 @@ export const KanbanBoard = ({ initialBoard, profile, onSaveBoard, onLogout, onRe
   };
 
   const handleConfirmProposal = async (operations: AiOperation[]) => {
-    await commit((current) => applyProposal(current, operations));
+    await commit((current) => applyProposal(current, operations), "ai");
   };
 
   const handleDragStart = (event: DragStartEvent) => {
@@ -94,12 +96,16 @@ export const KanbanBoard = ({ initialBoard, profile, onSaveBoard, onLogout, onRe
           saveError={saveError}
           conflict={conflict}
           aiOpen={aiOpen}
+          activityOpen={activityOpen}
           onRetrySave={retrySave}
           onReload={onReload}
           onAddColumn={handleAddColumn}
           onToggleAi={() => setAiOpen((open) => !open)}
+          onToggleActivity={() => setActivityOpen((open) => !open)}
           onLogout={onLogout}
         />
+
+        <ActivityPanel open={activityOpen} saving={saving} />
 
         <AiChatSidebar open={aiOpen} board={board} onClose={() => setAiOpen(false)} onConfirm={handleConfirmProposal} />
 

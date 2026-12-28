@@ -263,27 +263,51 @@ Review gate: you review 12B-2, including the manual Google sign-in, before 12C.
 
 ### 12C: Audit trail
 
-- [ ] Migration 7: add `board_events` (`id`, `board_id`, `actor_user_id`, `source` (`user` or `ai`), `action`, `entity_type`, `entity_id`, `details` JSON, `created_at`), with SQLite triggers that abort any `UPDATE` or `DELETE` so the table is append-only.
-- [ ] In `replace_board`, diff the stored board against the incoming board in the same transaction and insert one event per change: card created, updated (changed fields with before and after values), moved, or deleted; column added, renamed, reordered, or deleted.
-- [ ] Label AI-confirmed saves: the sidebar confirm path sends `source: "ai"` with the save. The client sets this label, so it is informational, not a security control.
-- [ ] Stop saving on every keystroke when renaming a column in `KanbanColumn` (save on blur or Enter), so the log is not flooded and fewer requests are sent.
-- [ ] Add `GET /api/board/events?limit=50` (newest first, own board only).
-- [ ] Optional, needs approval: a small "Activity" list in the UI. Without it, the log is available only through the API.
-- [ ] Document the events in `docs/DATABASE.md`.
+- [x] Migration 7: add `board_events` (`id`, `board_id`, `actor_user_id`, `source` (`user` or `ai`), `action`, `entity_type`, `entity_id`, `details` JSON, `created_at`), with SQLite triggers that abort any `UPDATE` or `DELETE` so the table is append-only.
+- [x] In `replace_board`, diff the stored board against the incoming board in the same transaction and insert one event per change: card created, updated (changed fields with before and after values), moved, or deleted; column added, renamed, reordered, or deleted.
+- [x] Label AI-confirmed saves: the sidebar confirm path sends `source: "ai"` with the save. The client sets this label, so it is informational, not a security control.
+- [x] Stop saving on every keystroke when renaming a column in `KanbanColumn` (save on blur or Enter), so the log is not flooded and fewer requests are sent.
+- [x] Add `GET /api/board/events?limit=50` (newest first, own board only).
+- [x] A small "Activity" list in the UI (approved): an "Activity" button in the header opens a panel with the 50 newest events, AI changes marked "AI"; it reloads when opened and after each save.
+- [x] Document the events in `docs/DATABASE.md`.
 
 Tests: each change type produces the expected event; a failed save (409 or 422) writes no events; direct `UPDATE`/`DELETE` on `board_events` fails; an AI-confirmed save is labelled `ai`; the events endpoint requires sign-in; renaming a column creates one event.
 
+Implementation notes (2026-12-28):
+- Also added beyond the list: `board_version` on each event (groups one save's events) and `cards_reordered` for drag reorders within a column. Moves and reorders compare only the relative order of items present before and after, so deleting a column or card does not also log a reorder.
+- `source` is a query parameter (`PUT /api/board?source=ai`, `user` by default; other values return 422), because the board document forbids extra fields. The browser adds it only for AI saves, so ordinary saves keep the plain URL. A retry after a failed AI save keeps the `ai` label.
+- Column rename: saved on Enter or blur; Escape and an empty title restore the saved title (before, clearing a title caused a failed save). The input is keyed by title so a change from elsewhere, such as the AI, resets it.
+- `AGENTS.md` sign-in wording updated as approved.
+
+Results: backend suite passed 61 tests (9 new in `tests/test_board_events.py`: each card and column action with its details, reorder without false positives, version/actor/source/time, unchanged save, 412/409/422 saves write nothing, `UPDATE`/`DELETE` blocked by the triggers, newest first with `limit`, 401 without sign-in, other users' events hidden). Frontend lint passed and 39 unit tests passed (new: rename saves once on Enter or blur, empty or Escape keeps the title, a confirmed AI proposal saves with `ai`, Activity panel lists events with the AI badge, `saveBoard` URLs). The Docker build passed. Playwright passed 12 of 12 (new: Activity shows a rename and an AI-created card newest first with the AI badge; the rename test now presses Enter; the failed-save test matches `/api/board` by path, since the AI save now has a query string). A copy of the real `pm-data` volume upgraded from `user_version` 6 to 7 with all 3 users and boards and identical board content. `pm-app` restarted on the new image and reports `user_version` 7. Changes made before this release have no events.
+
+Review gate: you review 12C before 12D.
+
 ### 12D: Operations and security baseline
 
-- [ ] Add FastAPI middleware that sets `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, and `frame-ancestors 'none'`. Check the static export's inline scripts first and allow only what the evidence requires.
-- [ ] Add `GET /api/health` (checks the database is reachable) and a Docker `HEALTHCHECK` that uses Python's `urllib`, since the slim image has no curl.
-- [ ] Log one structured line per request (method, path, status, duration, user id), never bodies, cookies, or the API key.
-- [ ] Rate-limit `POST /api/ai/chat` per user in memory to cap OpenRouter spend.
-- [ ] Add backup and restore scripts for macOS, Linux, and Windows in `scripts/`, using SQLite's online backup API inside the container and writing to a host folder.
-- [ ] Add a GitHub Actions workflow that builds the Docker image (which runs lint and all unit tests), runs Playwright against the container, and runs `npm audit --omit=dev` and `uvx pip-audit`.
-- [ ] Add backup and restore usage to `README.md`.
+- [x] Add FastAPI middleware that sets `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, and `frame-ancestors 'none'`. Check the static export's inline scripts first and allow only what the evidence requires.
+- [x] Add `GET /api/health` (checks the database is reachable) and a Docker `HEALTHCHECK` that uses Python's `urllib`, since the slim image has no curl.
+- [x] Log one structured line per request (method, path, status, duration, user id), never bodies, cookies, or the API key.
+- [x] Rate-limit `POST /api/ai/chat` per user in memory to cap OpenRouter spend.
+- [x] Add backup and restore scripts for macOS, Linux, and Windows in `scripts/`, using SQLite's online backup API inside the container and writing to a host folder.
+- [x] Add a GitHub Actions workflow that builds the Docker image (which runs lint and all unit tests), runs Playwright against the container, and runs `npm audit --omit=dev` and `uvx pip-audit`.
+- [x] Add backup and restore usage to `README.md`.
 
 Tests: headers are present on `/` and `/api/*` and the UI still works under the CSP (Playwright); health returns 200 and the container reports healthy; the chat rate limit returns 429; a backup restored into a fresh volume reproduces the board and audit log; the workflow passes on a branch.
+
+Implementation notes (2026-12-28):
+- CSP evidence: the static export has 5 inline `<script>` blocks per page (Next's page data), no inline styles, self-hosted fonts, and no `eval`. The backend hashes every inline script in `app/static/**/*.html` at startup and allows exactly those (`script-src 'self' 'sha256-...'`), so no `'unsafe-inline'` is needed. Full policy: `default-src 'self'`, `style-src 'self'`, `img-src 'self' data: https://*.googleusercontent.com`, `font-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`. Also `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`. No HSTS, because the app runs over plain HTTP locally.
+- Request log: one JSON line per request to stdout. It uses the path without the query string, because the Google callback carries the sign-in code there. Uvicorn's access log, which includes query strings, is turned off (`--no-access-log`). `require_user` records the user id for the log line.
+- The AI limit covers both OpenRouter routes (`/api/ai/chat` and `/api/ai/connectivity`): 10 per user per minute, then 429 with `Retry-After`. The sidebar already shows the server's message.
+- Health check: `--start-interval=2s`, so the container reports healthy within seconds instead of after the first 30 s interval.
+- Backup and restore: `app/backup.py` (online backup API; restore checks integrity and schema version, then migrates). Scripts copy to and from the git-ignored `backups/`. A restore first takes a backup of the current data.
+- Dependency audit: `npm audit --omit=dev` found Next 16.1.6 critical (and two smaller issues). Most of the advisories concern Next's server features (middleware, server actions, image optimizer), which a static export served by FastAPI does not use. Even so, I updated `next` and `eslint-config-next` to 16.5.3 and ran `npm audit fix`; production dependencies now show 0 vulnerabilities. Development-only tools still have advisories; they do not ship in the image. `pip-audit`: no known vulnerabilities.
+- The upgrade's effects: the new lint rule `react-hooks/set-state-in-effect` flagged the Google callback error being set synchronously in an effect (it now appears when the session check finishes), and `next build` now type-checks test files, which surfaced the earlier missing Vitest imports and an untyped save mock. All fixed, so `tsc --noEmit` is clean for the first time.
+- The workflow uses `actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, and `astral-sh/setup-uv@v10` (latest releases, checked on GitHub). It passes `actionlint`; it has not run on GitHub yet, because nothing is pushed.
+
+Results: backend suite passed 69 tests (8 new in `tests/test_operations.py`: headers on pages, API, and 404s; inline script hashing; health 200 and 503; one log line per request with the user id and without query strings, passwords, or cookies; AI limit per user with `Retry-After` and a window reset; backup and restore round trip including the activity log; older backup migrated; bad, empty, and missing files rejected with the live data unchanged). Frontend lint passed, `tsc --noEmit` passed, 39 unit tests passed. The Docker build passed on Next 16.5.3. The container reported `healthy` after 6 s. Playwright passed 13 of 13; every test now fails on any CSP violation, and a new test checks the headers and health. Proof that the CSP check works: with the hashes removed, Chromium reported 6 violations and the page did not render. Backups: `backup-windows.ps1` and `backup-linux.sh` both backed up the live `pm-app`; one backup restored into a fresh container matched the live users, boards, columns, cards, and activity log exactly; a junk file and a missing file were refused. `pm-app` restarted on the new image and is healthy. Open: the workflow's first run on GitHub, after you push.
+
+Review gate: you review 12D. This completes Part 12.
 
 ### Out of scope for Part 12
 
@@ -324,6 +348,18 @@ Requested: show the signed-in user's name, and the photo as an avatar.
 - [x] `GET /api/me` returns the profile: `userId`, `username`, `name` (display name, falling back to the username), `email`, and `avatarUrl`. The board document's `user` object is unchanged, because saves compare it exactly.
 - [x] Header shows the avatar, name, and email (when it differs from the name) next to "Log out". `UserAvatar` loads the photo without a referrer and falls back to the initial on a colored circle when there is no photo or it fails to load.
 - [x] The 12C audit table becomes migration 7.
-- [ ] 12D note: the Content-Security-Policy must allow `img-src https://lh3.googleusercontent.com` for Google photos.
+- [x] 12D note: the Content-Security-Policy must allow Google photos (done in 12D as `img-src https://*.googleusercontent.com`).
 
 Tests and checks: backend suite passed 52 tests (new: name and photo stored and refreshed on the next sign-in, email fallback when the token has no name; `/api/me` profile for `user`). Frontend lint passed and 35 unit tests passed (new: Google profile badge, photo without referrer, initial fallback for no photo and for a failed load). The Docker build passed. Playwright passed all 11 tests (sign-in test now checks the badge). A copy of the real `pm-data` volume upgraded to `user_version` 6; all three users kept their boards and the `user` board was identical. `pm-app` restarted on the new image. Existing Google users get their name and photo at their next sign-in.
+
+## Fix: header layout after adding Activity (2026-12-28)
+
+Reported: the Activity button pushed the AI assistant button onto its own line, and the header looked off.
+
+Root cause, from screenshots at 800, 1024, 1280, 1440, and 1920 px: the avatar badge, Log out, Activity, and AI assistant were separate items in one `flex-wrap justify-between` row. At 1280 px and below, whichever item no longer fit wrapped on its own (AI assistant dropped under the title), and `justify-between` spread the rest unevenly.
+
+- [x] Group the account and the actions into one right-aligned block: name and Log out on top, Activity and AI assistant below.
+- [x] From the `lg` breakpoint (1024 px) the row no longer wraps; the title block shrinks (`min-w-0 flex-1`) and its text wraps instead. Below that, the title has a 20rem basis, so the row wraps cleanly and the block stays right-aligned (`ml-auto`).
+- [x] Playwright: the Activity test now closes the AI sidebar with the sidebar's own Close button, because the header toggle now sits under the open sidebar (the old wrapped layout had hidden this).
+
+Checks: screenshots at 800, 1024, 1280, and 1440 px with a long Google-style name and email show the block intact and aligned. The Docker build passed (lint and 39 unit tests). Playwright passed 12 of 12. `pm-app` restarted on the new image.

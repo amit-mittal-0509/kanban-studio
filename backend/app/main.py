@@ -1,9 +1,9 @@
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -12,6 +12,8 @@ from app.ai_client import OpenRouterConfigurationError, OpenRouterError, complet
 from app.ai_proposals import ChatRequest, ProposalError, propose_board_update
 from app.auth import COOKIE_SECURE, authenticate, end_session, require_user, start_session
 from app.board import BoardDocument, validate_board
+from app.middleware import content_security_policy, inline_script_hashes, security_and_logging
+from app.rate_limit import limit_ai_requests
 from app.google_auth import (
     CALLBACK_PATH,
     FLOW_COOKIE,
@@ -26,10 +28,12 @@ from app.database import (
     BoardNotFoundError,
     BoardVersionError,
     NonEmptyColumnError,
+    connect_database,
     find_or_create_google_user,
     get_board,
     get_profile,
     initialize_database,
+    list_board_events,
     replace_board,
 )
 
@@ -44,6 +48,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Project Management MVP", lifespan=lifespan)
+app.middleware("http")(security_and_logging(content_security_policy(inline_script_hashes(STATIC_DIR))))
 
 
 class LoginRequest(BaseModel):
@@ -61,6 +66,16 @@ def load_board(user_id: str) -> dict[str, Any]:
 def ai_http_error(error: Exception) -> HTTPException:
     status = 503 if isinstance(error, OpenRouterConfigurationError) else 502
     return HTTPException(status_code=status, detail=str(error))
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    try:
+        with closing(connect_database()) as connection:
+            connection.execute("SELECT 1")
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=503, detail="Database unavailable") from error
+    return {"status": "ok"}
 
 
 @app.get("/api/hello")
@@ -131,14 +146,20 @@ def read_board(user_id: CurrentUser) -> dict:
     return load_board(user_id)
 
 
+@app.get("/api/board/events")
+def read_board_events(user_id: CurrentUser, limit: Annotated[int, Query(ge=1, le=200)] = 50) -> dict:
+    return {"events": list_board_events(user_id, limit)}
+
+
+# source is set by the client to label AI-confirmed saves; it is informational, not a security control.
 @app.put("/api/board")
-def write_board(document: BoardDocument, user_id: CurrentUser) -> dict:
+def write_board(document: BoardDocument, user_id: CurrentUser, source: Literal["user", "ai"] = "user") -> dict:
     current = load_board(user_id)
     if document.user.model_dump() != current["user"] or document.board.user_id != user_id:
         raise HTTPException(status_code=403, detail="Board does not belong to the signed-in user")
     validate_board(document)
     try:
-        replace_board(user_id, document.board.model_dump(by_alias=True))
+        replace_board(user_id, document.board.model_dump(by_alias=True), source)
     except BoardNotFoundError as error:
         raise HTTPException(status_code=404, detail="Board not found") from error
     except BoardIdentityError as error:
@@ -158,7 +179,8 @@ def write_board(document: BoardDocument, user_id: CurrentUser) -> dict:
 
 
 @app.post("/api/ai/connectivity")
-async def ai_connectivity(_: CurrentUser) -> dict[str, str]:
+async def ai_connectivity(user_id: CurrentUser) -> dict[str, str]:
+    limit_ai_requests(user_id)
     try:
         answer = await complete("What is 2 + 2?")
     except OpenRouterError as error:
@@ -168,6 +190,7 @@ async def ai_connectivity(_: CurrentUser) -> dict[str, str]:
 
 @app.post("/api/ai/chat")
 async def ai_chat(chat: ChatRequest, user_id: CurrentUser) -> dict:
+    limit_ai_requests(user_id)
     board = load_board(user_id)
     try:
         response = await propose_board_update({"board": board["board"]}, chat)

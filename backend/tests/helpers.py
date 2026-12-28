@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.auth import failed_logins
 from app.main import app
+from app.middleware import request_log
+from app.rate_limit import ai_requests
 
 
 class AppTestCase(unittest.TestCase):
@@ -26,6 +28,11 @@ class AppTestCase(unittest.TestCase):
         cheap_hashing.start()
         self.addCleanup(cheap_hashing.stop)
         failed_logins.clear()
+        ai_requests.clear()
+        # Keep request log lines out of the test output; assertLogs still captures them.
+        quiet_log = patch.object(request_log, "handlers", [])
+        quiet_log.start()
+        self.addCleanup(quiet_log.stop)
         self.client = self.enterContext(TestClient(app))
 
     def new_client(self) -> TestClient:

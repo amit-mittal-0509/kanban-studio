@@ -1,6 +1,8 @@
+import json
 import os
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -92,6 +94,25 @@ MIGRATIONS: list[list[str]] = [
     [
         "ALTER TABLE users ADD COLUMN display_name TEXT",
         "ALTER TABLE users ADD COLUMN avatar_url TEXT",
+    ],
+    [
+        """CREATE TABLE board_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            board_id TEXT NOT NULL REFERENCES boards(id),
+            board_version INTEGER NOT NULL,
+            actor_user_id TEXT NOT NULL REFERENCES users(id),
+            source TEXT NOT NULL CHECK (source IN ('user', 'ai')),
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL CHECK (entity_type IN ('board', 'card', 'column')),
+            entity_id TEXT NOT NULL,
+            details TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX board_events_board_id_idx ON board_events(board_id, id)",
+        """CREATE TRIGGER board_events_no_update BEFORE UPDATE ON board_events
+            BEGIN SELECT RAISE(ABORT, 'board_events is append-only'); END""",
+        """CREATE TRIGGER board_events_no_delete BEFORE DELETE ON board_events
+            BEGIN SELECT RAISE(ABORT, 'board_events is append-only'); END""",
     ],
 ]
 
@@ -237,7 +258,77 @@ def get_board(user_id: str) -> dict[str, Any] | None:
         }
 
 
-def replace_board(user_id: str, board: dict[str, Any]) -> None:
+def _ids_by_position(items: list[dict[str, Any]]) -> list[str]:
+    return [item["id"] for item in sorted(items, key=lambda item: item["position"])]
+
+
+def _order_changed(before: list[str], after: list[str]) -> bool:
+    """True if the ids present in both lists are in a different relative order."""
+    common = set(before) & set(after)
+    return [id for id in before if id in common] != [id for id in after if id in common]
+
+
+def diff_board(before: dict[str, Any], after: dict[str, Any]) -> list[tuple[str, str, str, dict[str, Any]]]:
+    """Return (action, entity_type, entity_id, details) for each change between two boards.
+    Details carry titles, so an event stays readable after its card or column is gone."""
+    events: list[tuple[str, str, str, dict[str, Any]]] = []
+    old_columns = {column["id"]: column for column in before["columns"]}
+    new_columns = {column["id"]: column for column in after["columns"]}
+    column_titles = {id: column["title"] for id, column in (old_columns | new_columns).items()}
+
+    for column in after["columns"]:
+        old = old_columns.get(column["id"])
+        if old is None:
+            events.append(("column_added", "column", column["id"], {"title": column["title"]}))
+        elif old["title"] != column["title"]:
+            events.append(("column_renamed", "column", column["id"], {"from": old["title"], "to": column["title"]}))
+    for column in before["columns"]:
+        if column["id"] not in new_columns:
+            events.append(("column_deleted", "column", column["id"], {"title": column["title"]}))
+    new_order = _ids_by_position(after["columns"])
+    if _order_changed(_ids_by_position(before["columns"]), new_order):
+        events.append(("columns_reordered", "board", after["id"], {"order": [column_titles[id] for id in new_order]}))
+
+    old_cards = {card["id"]: card for card in before["cards"]}
+    new_card_ids = {card["id"] for card in after["cards"]}
+    for card in after["cards"]:
+        old = old_cards.get(card["id"])
+        if old is None:
+            events.append(("card_created", "card", card["id"], {"title": card["title"], "column": column_titles[card["columnId"]]}))
+            continue
+        changes = {field: {"from": old[field], "to": card[field]} for field in ("title", "details") if old[field] != card[field]}
+        if changes:
+            events.append(("card_updated", "card", card["id"], {"title": card["title"], "changes": changes}))
+        if old["columnId"] != card["columnId"]:
+            events.append(("card_moved", "card", card["id"], {
+                "title": card["title"], "from": column_titles[old["columnId"]], "to": column_titles[card["columnId"]],
+            }))
+    for card in before["cards"]:
+        if card["id"] not in new_card_ids:
+            events.append(("card_deleted", "card", card["id"], {"title": card["title"]}))
+    for column in after["columns"]:
+        old_order = _ids_by_position([card for card in before["cards"] if card["columnId"] == column["id"]])
+        new_order = _ids_by_position([card for card in after["cards"] if card["columnId"] == column["id"]])
+        if _order_changed(old_order, new_order):
+            events.append(("cards_reordered", "column", column["id"], {"column": column["title"]}))
+    return events
+
+
+def _read_board(connection: sqlite3.Connection, board_id: str) -> dict[str, Any]:
+    columns = connection.execute('SELECT id, title, position FROM "columns" WHERE board_id = ?', (board_id,)).fetchall()
+    cards = connection.execute(
+        """
+        SELECT cards.id, cards.column_id AS columnId, cards.title, cards.details, cards.position
+        FROM cards JOIN "columns" ON "columns".id = cards.column_id
+        WHERE "columns".board_id = ?
+        """,
+        (board_id,),
+    ).fetchall()
+    return {"id": board_id, "columns": [dict(column) for column in columns], "cards": [dict(card) for card in cards]}
+
+
+def replace_board(user_id: str, board: dict[str, Any], source: str = "user") -> None:
+    """Replace the board and, in the same transaction, record one event per change."""
     with closing(connect_database()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         current_board = connection.execute(
@@ -253,18 +344,11 @@ def replace_board(user_id: str, board: dict[str, Any]) -> None:
             "UPDATE boards SET version = version + 1 WHERE id = ?", (current_board["id"],)
         )
 
-        current_columns = connection.execute(
-            'SELECT id FROM "columns" WHERE board_id = ?', (current_board["id"],)
-        ).fetchall()
+        before = _read_board(connection, current_board["id"])
         next_column_ids = {column["id"] for column in board["columns"]}
-        for column in current_columns:
-            if column["id"] in next_column_ids:
-                continue
-            cards = connection.execute(
-                "SELECT COUNT(*) FROM cards WHERE column_id = ?", (column["id"],)
-            ).fetchone()[0]
-            if cards:
-                raise NonEmptyColumnError(column["id"])
+        for card in before["cards"]:
+            if card["columnId"] not in next_column_ids:
+                raise NonEmptyColumnError(card["columnId"])
 
         connection.execute(
             'DELETE FROM cards WHERE column_id IN (SELECT id FROM "columns" WHERE board_id = ?)',
@@ -291,3 +375,42 @@ def replace_board(user_id: str, board: dict[str, Any]) -> None:
                 for card in board["cards"]
             ],
         )
+        created_at = datetime.now(UTC).isoformat(timespec="seconds")
+        connection.executemany(
+            """INSERT INTO board_events
+               (board_id, board_version, actor_user_id, source, action, entity_type, entity_id, details, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (current_board["id"], current_board["version"] + 1, user_id, source,
+                 action, entity_type, entity_id, json.dumps(details), created_at)
+                for action, entity_type, entity_id, details in diff_board(before, board)
+            ],
+        )
+
+
+def list_board_events(user_id: str, limit: int) -> list[dict[str, Any]]:
+    """Newest first, from the user's own board only."""
+    with closing(connect_database()) as connection:
+        events = connection.execute(
+            """
+            SELECT board_events.* FROM board_events
+            JOIN boards ON boards.id = board_events.board_id
+            WHERE boards.user_id = ?
+            ORDER BY board_events.id DESC LIMIT ?
+            """,
+            (user_id, limit),
+        ).fetchall()
+    return [
+        {
+            "id": event["id"],
+            "boardVersion": event["board_version"],
+            "actorUserId": event["actor_user_id"],
+            "source": event["source"],
+            "action": event["action"],
+            "entityType": event["entity_type"],
+            "entityId": event["entity_id"],
+            "details": json.loads(event["details"]),
+            "createdAt": event["created_at"],
+        }
+        for event in events
+    ]

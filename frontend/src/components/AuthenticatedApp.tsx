@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { KanbanBoard } from "@/components/KanbanBoard";
 import { SignInForm } from "@/components/SignInForm";
 import { fetchProfile, googleLoginMessage, logIn, logOut, type Profile } from "@/lib/authApi";
-import { boardDocumentToState, boardStateToDocument, fetchBoard, saveBoard, type BoardDocument } from "@/lib/boardApi";
+import { boardDocumentToState, boardStateToDocument, fetchBoard, saveBoard, type BoardDocument, type SaveSource } from "@/lib/boardApi";
 import type { BoardData } from "@/lib/kanban";
 
 type AuthState = "checking" | "signed-out" | "signed-in";
@@ -39,26 +39,28 @@ export const AuthenticatedApp = () => {
   useEffect(() => {
     let active = true;
     const loginError = new URLSearchParams(window.location.search).get("login_error");
-    if (loginError) {
-      setError(googleLoginMessage(loginError));
-      window.history.replaceState(null, "", window.location.pathname);
-    }
+    if (loginError) window.history.replaceState(null, "", window.location.pathname);
+    // A Google sign-in error from the callback is shown on the sign-in form.
+    const showSignIn = () => {
+      if (loginError) setError(googleLoginMessage(loginError));
+      setAuthState("signed-out");
+    };
     fetchProfile().then(async (signedInProfile) => {
       if (!active) return;
       if (signedInProfile) await loadBoard();
-      else setAuthState("signed-out");
+      else showSignIn();
     }).catch(() => {
-      if (active) setAuthState("signed-out");
+      if (active) showSignIn();
     });
     return () => {
       active = false;
     };
   }, [loadBoard]);
 
-  const handleSaveBoard = async (state: BoardData): Promise<BoardData> => {
+  const handleSaveBoard = async (state: BoardData, source: SaveSource): Promise<BoardData> => {
     if (!boardDocument) throw new Error("Board is not loaded");
     const board = { id: boardDocument.board.id, version: boardVersion.current };
-    const saved = await saveBoard(boardStateToDocument(boardDocument.user, board, state));
+    const saved = await saveBoard(boardStateToDocument(boardDocument.user, board, state), source);
     boardVersion.current = saved.board.version;
     return boardDocumentToState(saved);
   };

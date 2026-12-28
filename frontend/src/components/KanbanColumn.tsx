@@ -43,9 +43,20 @@ export const KanbanColumn = ({
               {cards.length} cards
             </span>
           </div>
+          {/* Saved on blur or Enter rather than per keystroke, so a rename is one save and one
+              activity event. Keyed by title so a change from elsewhere (e.g. the AI) resets it. */}
           <input
-            value={column.title}
-            onChange={(event) => onRename(column.id, event.target.value)}
+            key={column.title}
+            defaultValue={column.title}
+            onBlur={(event) => {
+              const title = event.target.value.trim();
+              if (title && title !== column.title) onRename(column.id, title);
+              else event.target.value = column.title;
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") event.currentTarget.value = column.title;
+              if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+            }}
             className="mt-3 w-full bg-transparent font-display text-lg font-semibold text-[var(--navy-dark)] outline-none"
             aria-label="Column title"
           />
