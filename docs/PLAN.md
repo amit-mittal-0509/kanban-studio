@@ -363,3 +363,28 @@ Root cause, from screenshots at 800, 1024, 1280, 1440, and 1920 px: the avatar b
 - [x] Playwright: the Activity test now closes the AI sidebar with the sidebar's own Close button, because the header toggle now sits under the open sidebar (the old wrapped layout had hidden this).
 
 Checks: screenshots at 800, 1024, 1280, and 1440 px with a long Google-style name and email show the block intact and aligned. The Docker build passed (lint and 39 unit tests). Playwright passed 12 of 12. `pm-app` restarted on the new image.
+
+## Fix: CI on Ubuntu 26.04 (2026-12-28)
+
+The first CI runs failed. Run 1: `astral-sh/setup-uv@v10` does not exist (setup-uv has no floating major tag); pinned to `v10.4.2`. Run 2: the image build, unit tests, and health check passed on GitHub, but `npx playwright install --with-deps chromium` failed. Reproduced in a clean `ubuntu:26.04` container: Playwright 1.58.0 reports "Playwright does not support chromium on ubuntu26.04-x64", and `ubuntu-latest` is now Ubuntu 26.04. Playwright 1.66.1 installs there cleanly, so `@playwright/test` is upgraded to `^1.66.1`. Browser tests run locally in the official `mcr.microsoft.com/playwright:v1.66.1-noble` container against a test container, because installing new browsers on this Windows machine has hung before.
+
+## Part 13: Organizations, roles, multiple boards, sign-up, and collaboration (started 2026-12-28)
+
+Requested (Ralph loop, 4 iterations): the remaining items in `docs/improvements.md`, especially multiple organizations, multiple boards, self sign-up, card detail modal, comments, assignees, RBAC, a better look and feel, "truly enterprise grade".
+
+Position on `docs/improvements.md` (it was written for a different, frontend-only codebase): keep FastAPI and SQLite, no Postgres, Redis, object storage, or WebSockets. Those add services this single-container local app does not need, and `AGENTS.md` asks for simplicity. The goal is the enterprise behavior (tenancy, roles, collaboration, auditability, usable UI) in the existing stack. Out of scope for this part: SAML/MFA, attachments, real-time sync, automation rules, webhooks, flow analytics, release management, subtasks and issue links. They can be planned next.
+
+Design decisions:
+- Tenancy: `organizations` and `memberships (organization_id, user_id, role)`. Roles: `admin` (members, boards, organization settings), `member` (edit boards, comment, AI), `viewer` (read only). One permission helper on the backend; every board route checks membership. Non-members get `404`, so other organizations' ids are not revealed.
+- Boards belong to an organization (many per organization). Archived instead of deleted, because the audit log is append-only.
+- Every user gets a personal workspace (organization) on sign-up or first Google sign-in. Migration 8 gives each existing user a workspace containing their current board, so nothing is lost.
+- Sign-up with username and password (`POST /api/signup`), throttled per client. The seeded `user` / `password` demo account stays for tests and the existing data.
+- Cards gain `assigneeId` (must be an organization member), `priority` (`low`, `medium`, `high`, `urgent`), and `dueDate`. A short key per card (for example `KAN-12`) is deferred.
+- Comments in their own table and endpoints, so a comment never conflicts with a board save. `replace_board` updates rows in place instead of deleting and reinserting every card, which would otherwise delete all comments on each save.
+- API: `/api/orgs`, `/api/orgs/{id}/members`, `/api/orgs/{id}/boards`, `/api/boards/{id}` (GET and PUT with `version`), `/api/boards/{id}/events`, `/api/boards/{id}/cards/{cardId}/comments`, `/api/boards/{id}/ai/chat`. The old single-board routes are removed.
+
+Iterations:
+- [ ] 1. Backend: migration 8, permissions, sign-up, organizations, members, boards, card fields, comments, activity with actor names, AI per board, tests. Frontend switched to the new API with a board switcher and sign-up form, so the app keeps working.
+- [ ] 2. Frontend collaboration: card detail modal (fields, comments, card activity), assignee picker, members admin, create and switch organizations and boards, role-aware UI.
+- [ ] 3. Look and feel: app shell with sidebar navigation, refined cards (priority, assignee avatar, due date), search and quick filters.
+- [ ] 4. Hardening and docs: end-to-end tests for roles and tenancy, accessibility pass, documentation.
