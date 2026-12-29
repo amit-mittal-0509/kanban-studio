@@ -11,29 +11,32 @@ Use Python's built-in `sqlite3` module. Store the database at `/app/data/pm.sqli
 - Migration 6 adds `users.display_name` and `users.avatar_url`, set from the Google ID token's `name` and `picture` claims and refreshed on every Google sign-in. `GET /api/me` returns them as `name` (falling back to `username`) and `avatarUrl`.
 - `board_events` (migration 7): the append-only activity log; see "Activity log" below.
 - `sessions` (migration 4): `token_hash` (text primary key, SHA-256 of the random cookie token), `user_id` (foreign key to `users.id`, cascades on delete), and `expires_at` (Unix seconds). The cookie token itself is never stored. Logout deletes the row; expired rows are removed when a new session is created.
-- `boards`: `id` (text primary key), `user_id` (text, required, unique foreign key to `users.id`), and `version` (integer, default 0, added in migration 2). The unique user id enforces one board per user.
+- `organizations` (migration 8): `id`, `name`, `created_at`. Every user gets a personal workspace on sign-up or first Google sign-in; migration 8 created one per existing user (`org-<user id>`, named "<name>'s workspace") holding their board.
+- `memberships` (migration 8): `organization_id`, `user_id` (primary key together, both cascade on delete), and `role`: `admin` (members, boards, organization settings), `member` (edit boards, comment, AI), or `viewer` (read only). Every board and organization route checks this table; non-members get `404`. An organization always keeps at least one admin.
+- `boards`: `id`, `organization_id` (required), `name`, `version` (optimistic concurrency, see below), `created_at`, and `archived_at` (set instead of deleting, because the activity log is append-only). Migration 8 rebuilt this table: its old `user_id` column was `UNIQUE NOT NULL`, which allowed one board per user. The rebuild runs with foreign keys off, and `PRAGMA foreign_key_check` must be clean before the migration commits.
 - `columns`: `id` (text primary key), `board_id` (text, required foreign key to `boards.id`), `title` (nonempty text), and `position` (nonnegative integer). `(board_id, position)` is unique.
-- `cards`: `id` (text primary key), `column_id` (text, required foreign key to `columns.id`), `title` (nonempty text), `details` (text, default empty), and `position` (nonnegative integer). `(column_id, position)` is unique.
+- `cards`: `id` (text primary key), `column_id` (text, required foreign key to `columns.id`), `title` (nonempty text), `details` (text, default empty), `position` (nonnegative integer), and since migration 8 `assignee_id` (a member of the board's organization, or null; removing a member unassigns them), `priority` (`low`, `medium`, `high`, or `urgent`; default `medium`), and `due_date` (ISO date or null). `(column_id, position)` is unique.
+- `comments` (migration 8): `id`, `card_id` (cascades when the card is deleted), `author_id`, `body`, and `created_at`. Comments have their own endpoints, so adding one never conflicts with a board save. Each comment also adds a `comment_added` event to the activity log.
 
 Use UUID strings for generated board, column, and card ids. Keep column and card positions zero-based and contiguous when saving a reorder. A card's board is determined through its column, which avoids storing a second board id that could disagree.
 
 ## Defaults and operations
 
-Create the first user's board with these columns, in order: Backlog, Selected for Development, In Progress, Done. Start with no cards. New columns append to the end; renaming changes only the title. Moving a card changes its column and position in one transaction.
+Create every new board with these columns, in order: Backlog, Selected for Development, In Progress, Done. Start with no cards. New columns append to the end; renaming changes only the title. Moving a card changes its column and position in one transaction.
 
 Only empty columns can be deleted. The API rejects deletion when cards remain in that column; the user must move or delete those cards first. The foreign key uses `ON DELETE RESTRICT` so a direct delete cannot orphan cards. Deleting a card or an empty column compacts the remaining positions in a transaction.
 
 ## JSON contract
 
-[`kanban-schema.json`](kanban-schema.json) describes the API document shape and [`kanban-example.json`](kanban-example.json) shows the initial board. Run `node docs/validate-kanban-example.mjs` to check the example's fields, ownership, references, and ordering. `GET /api/board` returns this document; `PUT /api/board` atomically replaces it for the authenticated user. SQLite constraints enforce unique board ownership and ordering. API validation enforces that `board.userId` matches the signed-in user and that each `card.columnId` refers to a column on that user's board; JSON Schema alone cannot enforce those cross-object references or uniqueness by a selected property.
+[`kanban-schema.json`](kanban-schema.json) describes the board document and [`kanban-example.json`](kanban-example.json) shows one. Run `node docs/validate-kanban-example.mjs` to check the example's fields, references, and ordering. `GET /api/boards/{id}` returns this document with the caller's `role`; `PUT /api/boards/{id}` (members and admins) atomically replaces the columns and cards from `{version, columns, cards}`, updating rows in place so cards keep their comments. SQLite constraints enforce unique board ownership and ordering. API validation enforces that `board.userId` matches the signed-in user and that each `card.columnId` refers to a column on that user's board; JSON Schema alone cannot enforce those cross-object references or uniqueness by a selected property.
 
 ## Concurrent saves
 
-`board.version` counts saved changes. `PUT /api/board` must send the version it was based on. The save checks it and increments it inside the same `BEGIN IMMEDIATE` transaction, and returns the stored board with the new version. A stale version returns `412 Precondition Failed` and writes nothing, so a second tab or window cannot silently overwrite newer changes. The frontend sends each queued save with the version returned by the previous save; on `412` it offers to reload the board.
+`version` counts saved changes. `PUT /api/boards/{id}` must send the version it was based on. The save checks it and increments it inside the same `BEGIN IMMEDIATE` transaction, and returns the stored board with the new version. A stale version returns `412 Precondition Failed` and writes nothing, so a second tab or window cannot silently overwrite newer changes. The frontend sends each queued save with the version returned by the previous save; on `412` it offers to reload the board.
 
 ## Activity log
 
-`board_events` (migration 7) records every change a successful `PUT /api/board` makes, written in the same transaction as the board, so a rejected save (`409`, `412`, `422`) records nothing and a save without changes records nothing. Columns: `id` (autoincrement, gives the order), `board_id`, `board_version` (the version the save produced, which groups one save's events), `actor_user_id`, `source` (`user` or `ai`), `action`, `entity_type` (`card`, `column`, or `board`), `entity_id`, `details` (JSON), and `created_at` (UTC ISO 8601). Triggers abort any `UPDATE` or `DELETE`, so the table is append-only; this also means a board or user with events cannot be deleted.
+`board_events` (migration 7) records every change a successful `PUT /api/boards/{id}` makes, written in the same transaction as the board, so a rejected save (`409`, `412`, `422`) records nothing and a save without changes records nothing. Columns: `id` (autoincrement, gives the order), `board_id`, `board_version` (the version the save produced, which groups one save's events), `actor_user_id`, `source` (`user` or `ai`), `action`, `entity_type` (`card`, `column`, or `board`), `entity_id`, `details` (JSON), and `created_at` (UTC ISO 8601). Triggers abort any `UPDATE` or `DELETE`, so the table is append-only; this also means a board or user with events cannot be deleted.
 
 The save compares the stored board with the incoming one and records these actions:
 
@@ -48,7 +51,7 @@ The save compares the stored board with the incoming one and records these actio
 | `column_renamed` | `from`, `to` |
 | `columns_reordered` | `order` (column titles; only when columns that stayed changed relative order) |
 
-Details store titles, so an event stays readable after its card or column is gone. `source` comes from `PUT /api/board?source=ai`, which the browser adds when saving a confirmed AI proposal; the client sets it, so it is informational, not a security control. `GET /api/board/events?limit=50` (1 to 200) returns the signed-in user's own events, newest first.
+Details store titles, so an event stays readable after its card or column is gone. `source` comes from `PUT /api/boards/{id}?source=ai`, which the browser adds when saving a confirmed AI proposal; the client sets it, so it is informational, not a security control. `GET /api/boards/{id}/events?limit=50` (1 to 200) returns the board's events, newest first, with each actor's name, to anyone in the organization.
 
 ## Backup and restore
 

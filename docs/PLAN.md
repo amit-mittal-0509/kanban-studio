@@ -384,7 +384,33 @@ Design decisions:
 - API: `/api/orgs`, `/api/orgs/{id}/members`, `/api/orgs/{id}/boards`, `/api/boards/{id}` (GET and PUT with `version`), `/api/boards/{id}/events`, `/api/boards/{id}/cards/{cardId}/comments`, `/api/boards/{id}/ai/chat`. The old single-board routes are removed.
 
 Iterations:
-- [ ] 1. Backend: migration 8, permissions, sign-up, organizations, members, boards, card fields, comments, activity with actor names, AI per board, tests. Frontend switched to the new API with a board switcher and sign-up form, so the app keeps working.
-- [ ] 2. Frontend collaboration: card detail modal (fields, comments, card activity), assignee picker, members admin, create and switch organizations and boards, role-aware UI.
+- [x] 1. Backend: migration 8, permissions, sign-up, organizations, members, boards, card fields, comments, activity with actor names, AI per board, tests. Frontend switched to the new API with a board switcher and sign-up form, so the app keeps working. Pulled forward from iteration 2: card detail modal, comments UI, members dialog, role-aware (read-only) board.
+- [ ] 2. Remaining collaboration and board management: rename and archive boards and organizations in the UI, refresh the organization list without a reload (a newly added member sees the organization only after reloading), restore archived boards, card keys.
 - [ ] 3. Look and feel: app shell with sidebar navigation, refined cards (priority, assignee avatar, due date), search and quick filters.
 - [ ] 4. Hardening and docs: end-to-end tests for roles and tenancy, accessibility pass, documentation.
+
+### Iteration 1 results (2026-12-29)
+
+Built:
+- Backend: migration 8 (`organizations`, `memberships`, rebuilt `boards`, card `assignee_id`/`priority`/`due_date`, `comments`). New modules: `boards.py`, `organizations.py`, `workspace_routes.py`. `POST /api/signup` (validated, throttled to 5 per address per hour). Organization, member, board, comment, and per-board AI routes, with one access check per route (404 for non-members, 403 for a role that is too low, at least one admin kept). `replace_board` updates rows in place, so comments survive saves. Activity events carry the actor's name and record card field changes and comments.
+- Frontend: `Workspace` with a sidebar (organization switcher, boards, create forms, members, signed-in user); the open board in the URL; sign-up on the sign-in page; `CardDetailModal` (all fields, status, delete with confirmation, comments, card history); compact cards with priority, assignee avatar, and due or overdue date; `MembersPanel` (add by username or email, change roles, remove, leave); read-only board for viewers; shared `Modal` and `request` helper. `createId` no longer needs a secure context.
+- Docs: `DATABASE.md`, `AI.md`, the JSON schema, example, and validator, `README.md`, and the `AGENTS.md` files (root limitations updated for this request).
+
+Tests: backend 88 passed (15 new in `test_organizations.py`, plus rewrites for the new routes, a version-7 to 8 upgrade test, and a rows-kept-in-place test). Frontend lint and `tsc --noEmit` clean; 52 unit tests passed (new: card modal fields, Escape, delete confirmation, comments, viewer read-only, sign-up, board switching and URL, members dialog, `moveCardToColumn`, `createId`). Docker build passed. Playwright: 16 of 16 passed in the official 1.66.1 container against a fresh app container (new: card modal fields, comments surviving a move, delete confirmation, a new account's boards and organizations isolated from others, an admin adding a viewer who reads but gets 403 on save), with no CSP violations. A copy of the real `pm-data` volume upgraded from version 7 to 8 with identical users, columns, cards, and activity, a workspace per user, and no foreign key problems. The live `pm-app` was backed up (`backups/pm-20261229-085904.sqlite3`) and restarted on version 8; it is healthy.
+
+## Fix: Google sign-in failing after the restart (2026-12-29)
+
+Reported: Google sign-in fails.
+
+Root cause, with evidence:
+- The live log showed both callbacks redirecting (302), each followed by `/api/me` returning 401, so no session was created. The callbacks took 0.6 and 1.5 s, so the state check had passed and Google had been called.
+- The new user code was ruled out: `find_or_create_google_user` on a copy of the live data succeeded for both existing Google accounts and for a new one.
+- The container clock measured 0.9 to 1.7 s behind Google, from the `Date` header over four samples. This followed the machine sleeping.
+- PyJWT 2.15 rejects a token whose `iat` is even 1 s in the future (`ImmatureSignatureError: The token is not yet valid (iat)`) unless `leeway` is set. We set none, so every fresh Google token was rejected and shown as "Google sign-in failed."
+
+Not caused by Part 13. The check was fragile, and the tests hid it, because the fake Google issued tokens with the server's own clock.
+
+- [x] Allow `CLOCK_SKEW = 60` seconds when checking `iat` and `exp` (common OpenID Connect practice; tokens live for an hour).
+- [x] Log each failed Google sign-in as one JSON line (`pm.auth`: `event`, `code`, `reason`), without tokens, claims, or secrets. Every failure path now has a reason, so the next failure can be read from `docker logs pm-app`.
+- [x] Regression tests: tokens 1 s and 30 s ahead and 30 s behind are accepted; tokens an hour in the future or expired an hour ago are rejected; the failure log has the reason and no secret or JWT; a Google account from a version 7 database signs in after the upgrade and finds its old board in its new workspace.
+- [x] Mutation check: with `CLOCK_SKEW = 0` the new test fails exactly as the user saw it (`/?login_error=failed` for a token 1 s ahead).

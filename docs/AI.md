@@ -2,7 +2,7 @@
 
 ## Chat API
 
-`POST /api/ai/chat` requires the signed-in session. Its body contains a `message` and up to 12 previous `history` messages. Each message has a `role` (`user` or `assistant`) and `content`. The backend reads the current board for the signed-in user and sends it with the conversation to OpenRouter. Board ownership data is not sent.
+`POST /api/boards/{id}/ai/chat` requires a member or admin of the board's organization (viewers get `403`) and is limited to 10 requests per user per minute. Its body contains a `message` and up to 12 previous `history` messages. Each message has a `role` (`user` or `assistant`) and `content`. The backend reads that board and sends it with the conversation to OpenRouter. Board ownership data is not sent.
 
 The response contains `assistantText` and either `proposal: null` for a normal answer or a proposal with a `summary` and ordered `operations`.
 
@@ -14,4 +14,4 @@ The chat history lives in the authenticated frontend session and is bounded to t
 
 ## Confirmation
 
-The sidebar displays each proposal for review. Discard only clears the proposal. Confirm applies its operations to the current UI board and saves the resulting full board through the authenticated `PUT /api/board` route. On success, the UI is synchronized with the API response. If saving fails, the proposal remains open and the same proposal can be retried safely.
+The sidebar displays each proposal for review. Discard only clears the proposal. Confirm applies its operations to the current UI board and saves the resulting full board through `PUT /api/boards/{id}?source=ai`, so the activity log marks the changes as AI. On success, the UI is synchronized with the API response. If saving fails, the proposal remains open and the same proposal can be retried safely.

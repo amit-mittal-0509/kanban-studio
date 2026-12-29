@@ -1,63 +1,44 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://project-management-mvp.local/kanban-schema.json",
-  "title": "Project Management MVP Kanban Board",
+  "title": "Kanban Studio board (GET /api/boards/{id})",
+  "description": "PUT /api/boards/{id} takes the same document without id, organizationId, name, and role.",
   "type": "object",
-  "required": ["user", "board"],
+  "required": ["id", "organizationId", "name", "version", "role", "columns", "cards"],
   "additionalProperties": false,
   "properties": {
-    "user": { "$ref": "#/$defs/user" },
-    "board": { "$ref": "#/$defs/board" }
+    "id": { "type": "string", "minLength": 1 },
+    "organizationId": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "type": "integer", "minimum": 0 },
+    "role": { "enum": ["admin", "member", "viewer"] },
+    "columns": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/column" } },
+    "cards": { "type": "array", "items": { "$ref": "#/$defs/card" } }
   },
   "$defs": {
-    "user": {
-      "type": "object",
-      "required": ["id", "username"],
-      "additionalProperties": false,
-      "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "username": { "type": "string", "minLength": 1 }
-      }
-    },
-    "board": {
-      "type": "object",
-      "required": ["id", "userId", "version", "columns", "cards"],
-      "additionalProperties": false,
-      "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "userId": { "type": "string", "minLength": 1 },
-        "version": { "type": "integer", "minimum": 0 },
-        "columns": {
-          "type": "array",
-          "minItems": 1,
-          "items": { "$ref": "#/$defs/column" }
-        },
-        "cards": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/card" }
-        }
-      }
-    },
     "column": {
       "type": "object",
       "required": ["id", "title", "position"],
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "title": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "position": { "type": "integer", "minimum": 0 }
       }
     },
     "card": {
       "type": "object",
-      "required": ["id", "columnId", "title", "details", "position"],
+      "required": ["id", "columnId", "title", "details", "position", "assigneeId", "priority", "dueDate"],
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "columnId": { "type": "string", "minLength": 1 },
-        "title": { "type": "string", "minLength": 1 },
-        "details": { "type": "string" },
-        "position": { "type": "integer", "minimum": 0 }
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 10000 },
+        "position": { "type": "integer", "minimum": 0 },
+        "assigneeId": { "type": ["string", "null"], "description": "A member of the board's organization" },
+        "priority": { "enum": ["low", "medium", "high", "urgent"] },
+        "dueDate": { "type": ["string", "null"], "format": "date" }
       }
     }
   }

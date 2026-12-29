@@ -1,19 +1,24 @@
+import json
+import re
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
-from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
-from app.ai_client import OpenRouterConfigurationError, OpenRouterError, complete
-from app.ai_proposals import ChatRequest, ProposalError, propose_board_update
-from app.auth import COOKIE_SECURE, authenticate, end_session, require_user, start_session
-from app.board import BoardDocument, validate_board
-from app.middleware import content_security_policy, inline_script_hashes, security_and_logging
-from app.rate_limit import limit_ai_requests
+from app.ai_client import OpenRouterError, complete
+from app.auth import COOKIE_SECURE, CurrentUser, authenticate, end_session, start_session
+from app.database import (
+    UsernameTakenError,
+    connect_database,
+    create_password_user,
+    find_or_create_google_user,
+    get_profile,
+    initialize_database,
+)
 from app.google_auth import (
     CALLBACK_PATH,
     FLOW_COOKIE,
@@ -23,22 +28,12 @@ from app.google_auth import (
     google_enabled,
     start_login,
 )
-from app.database import (
-    BoardIdentityError,
-    BoardNotFoundError,
-    BoardVersionError,
-    NonEmptyColumnError,
-    connect_database,
-    find_or_create_google_user,
-    get_board,
-    get_profile,
-    initialize_database,
-    list_board_events,
-    replace_board,
-)
+from app.middleware import auth_log, content_security_policy, inline_script_hashes, security_and_logging
+from app.rate_limit import ai_requests, signups
+from app.workspace_routes import ai_http_error, router as workspace_router
 
 STATIC_DIR = Path(__file__).parent / "static"
-CurrentUser = Annotated[str, Depends(require_user)]
+USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
 
 
 @asynccontextmanager
@@ -47,7 +42,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Project Management MVP", lifespan=lifespan)
+app = FastAPI(title="Kanban Studio", lifespan=lifespan)
 app.middleware("http")(security_and_logging(content_security_policy(inline_script_hashes(STATIC_DIR))))
 
 
@@ -56,16 +51,23 @@ class LoginRequest(BaseModel):
     password: str
 
 
-def load_board(user_id: str) -> dict[str, Any]:
-    board = get_board(user_id)
-    if board is None:
-        raise HTTPException(status_code=404, detail="Board not found")
-    return board
+class SignupRequest(BaseModel):
+    username: str
+    password: str = Field(min_length=8, max_length=128)
+    name: str | None = Field(default=None, max_length=80)
 
+    @field_validator("username")
+    @classmethod
+    def valid_username(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not USERNAME.match(value):
+            raise ValueError("Use 3 to 32 lowercase letters, digits, dots, dashes, or underscores, starting with a letter or digit")
+        return value
 
-def ai_http_error(error: Exception) -> HTTPException:
-    status = 503 if isinstance(error, OpenRouterConfigurationError) else 502
-    return HTTPException(status_code=status, detail=str(error))
+    @field_validator("name")
+    @classmethod
+    def optional_name(cls, value: str | None) -> str | None:
+        return value.strip() or None if value else None
 
 
 @app.get("/api/health")
@@ -88,6 +90,17 @@ def login(credentials: LoginRequest, response: Response) -> dict[str, str]:
     user_id = authenticate(credentials.username, credentials.password)
     start_session(response, user_id)
     return {"user_id": user_id}
+
+
+@app.post("/api/signup", status_code=201)
+def signup(details: SignupRequest, request: Request, response: Response) -> dict:
+    signups.hit(request.client.host if request.client else "unknown")
+    try:
+        user_id = create_password_user(details.username, details.password, details.name)
+    except UsernameTakenError as error:
+        raise HTTPException(status_code=409, detail="That username is taken.") from error
+    start_session(response, user_id)
+    return get_profile(user_id)
 
 
 @app.get("/api/auth/providers")
@@ -120,8 +133,16 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
         response = RedirectResponse("/", status_code=302)
         start_session(response, user_id)
     except GoogleLoginError as login_error:
+        # The user only sees the code; the log records why, without tokens or claims.
+        cause = login_error.__cause__
+        auth_log.warning(json.dumps({
+            "event": "google_sign_in_failed",
+            "code": login_error.code,
+            "reason": f"{type(cause).__name__}: {cause}" if cause else login_error.reason,
+        }))
         response = RedirectResponse(f"/?login_error={login_error.code}", status_code=302)
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as integrity_error:
+        auth_log.warning(json.dumps({"event": "google_sign_in_failed", "code": "failed", "reason": f"IntegrityError: {integrity_error}"}))
         response = RedirectResponse("/?login_error=failed", status_code=302)
     response.delete_cookie(FLOW_COOKIE, httponly=True, samesite="lax", secure=COOKIE_SECURE, path=CALLBACK_PATH)
     return response
@@ -141,46 +162,9 @@ def logout(request: Request, response: Response) -> dict[str, bool]:
     return {"logged_out": True}
 
 
-@app.get("/api/board")
-def read_board(user_id: CurrentUser) -> dict:
-    return load_board(user_id)
-
-
-@app.get("/api/board/events")
-def read_board_events(user_id: CurrentUser, limit: Annotated[int, Query(ge=1, le=200)] = 50) -> dict:
-    return {"events": list_board_events(user_id, limit)}
-
-
-# source is set by the client to label AI-confirmed saves; it is informational, not a security control.
-@app.put("/api/board")
-def write_board(document: BoardDocument, user_id: CurrentUser, source: Literal["user", "ai"] = "user") -> dict:
-    current = load_board(user_id)
-    if document.user.model_dump() != current["user"] or document.board.user_id != user_id:
-        raise HTTPException(status_code=403, detail="Board does not belong to the signed-in user")
-    validate_board(document)
-    try:
-        replace_board(user_id, document.board.model_dump(by_alias=True), source)
-    except BoardNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Board not found") from error
-    except BoardIdentityError as error:
-        raise HTTPException(status_code=409, detail="Board id cannot be changed") from error
-    except BoardVersionError as error:
-        raise HTTPException(
-            status_code=412, detail="Board changed elsewhere; reload to get the latest version."
-        ) from error
-    except NonEmptyColumnError as error:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Column {error.column_id} still contains cards; move or remove them first.",
-        ) from error
-    except sqlite3.IntegrityError as error:
-        raise HTTPException(status_code=409, detail="Board contains an id or position already in use") from error
-    return load_board(user_id)
-
-
 @app.post("/api/ai/connectivity")
 async def ai_connectivity(user_id: CurrentUser) -> dict[str, str]:
-    limit_ai_requests(user_id)
+    ai_requests.hit(user_id)
     try:
         answer = await complete("What is 2 + 2?")
     except OpenRouterError as error:
@@ -188,22 +172,5 @@ async def ai_connectivity(user_id: CurrentUser) -> dict[str, str]:
     return {"answer": answer}
 
 
-@app.post("/api/ai/chat")
-async def ai_chat(chat: ChatRequest, user_id: CurrentUser) -> dict:
-    limit_ai_requests(user_id)
-    board = load_board(user_id)
-    try:
-        response = await propose_board_update({"board": board["board"]}, chat)
-    except (OpenRouterError, ProposalError) as error:
-        raise ai_http_error(error) from error
-    payload = response.model_dump(by_alias=True)
-    if response.proposal is not None:
-        # Leave out unset optional fields (e.g. update_card without details): the browser
-        # applies every field present, and a null title or details would make the save invalid.
-        payload["proposal"]["operations"] = [
-            operation.model_dump(by_alias=True, exclude_none=True) for operation in response.proposal.operations
-        ]
-    return payload
-
-
+app.include_router(workspace_router)
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="frontend")

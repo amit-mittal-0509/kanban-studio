@@ -1,4 +1,6 @@
-import type { BoardData } from "@/lib/kanban";
+import { ApiError, request } from "@/lib/http";
+import type { BoardData, Priority } from "@/lib/kanban";
+import type { Role } from "@/lib/workspaceApi";
 
 export class BoardConflictError extends Error {
   constructor() {
@@ -6,90 +8,66 @@ export class BoardConflictError extends Error {
   }
 }
 
-export type BoardUser = {
+type StoredCard = {
   id: string;
-  username: string;
+  columnId: string;
+  title: string;
+  details: string;
+  position: number;
+  assigneeId: string | null;
+  priority: Priority;
+  dueDate: string | null;
 };
 
+// GET /api/boards/{id}: the board plus the caller's role in its organization.
 export type BoardDocument = {
-  user: BoardUser;
-  board: {
-    id: string;
-    userId: string;
-    version: number;
-    columns: { id: string; title: string; position: number }[];
-    cards: {
-      id: string;
-      columnId: string;
-      title: string;
-      details: string;
-      position: number;
-    }[];
-  };
+  id: string;
+  organizationId: string;
+  name: string;
+  version: number;
+  role: Role;
+  columns: { id: string; title: string; position: number }[];
+  cards: StoredCard[];
 };
 
-export const boardDocumentToState = (document: BoardDocument): BoardData => {
-  const columns = [...document.board.columns].sort((left, right) => left.position - right.position);
-  const cardIds = new Map(columns.map((column) => [column.id, [] as string[]]));
-  const cards: BoardData["cards"] = {};
-
-  for (const card of [...document.board.cards].sort((left, right) => left.position - right.position)) {
-    cards[card.id] = { id: card.id, title: card.title, details: card.details };
-    cardIds.get(card.columnId)?.push(card.id);
-  }
-
-  return {
-    columns: columns.map((column) => ({
-      id: column.id,
-      title: column.title,
-      cardIds: cardIds.get(column.id) ?? [],
-    })),
-    cards,
-  };
-};
-
-export const boardStateToDocument = (
-  user: BoardUser,
-  board: { id: string; version: number },
-  state: BoardData,
-): BoardDocument => ({
-  user,
-  board: {
-    id: board.id,
-    userId: user.id,
-    version: board.version,
-    columns: state.columns.map((column, position) => ({
-      id: column.id,
-      title: column.title,
-      position,
-    })),
-    cards: state.columns.flatMap((column) =>
-      column.cardIds.map((cardId, position) => ({
-        ...state.cards[cardId],
-        columnId: column.id,
-        position,
-      })),
-    ),
-  },
-});
-
-export const fetchBoard = async (): Promise<BoardDocument> => {
-  const response = await fetch("/api/board", { credentials: "include" });
-  if (!response.ok) throw new Error("Board request failed");
-  return await response.json() as BoardDocument;
-};
+// The body of PUT /api/boards/{id}.
+export type BoardUpdate = Pick<BoardDocument, "version" | "columns" | "cards">;
 
 // Who made a change, for the activity log: the user directly, or a confirmed AI proposal.
 export type SaveSource = "user" | "ai";
 
-export const saveBoard = async (document: BoardDocument, source: SaveSource = "user"): Promise<BoardDocument> => {
-  const response = await fetch(source === "ai" ? "/api/board?source=ai" : "/api/board", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(document),
-  });
-  if (response.status === 412) throw new BoardConflictError();
-  if (!response.ok) throw new Error("Board save failed");
-  return await response.json() as BoardDocument;
+export const boardDocumentToState = (document: Pick<BoardDocument, "columns" | "cards">): BoardData => {
+  const columns = [...document.columns].sort((left, right) => left.position - right.position);
+  const cardIds = new Map(columns.map((column) => [column.id, [] as string[]]));
+  const cards: BoardData["cards"] = {};
+
+  for (const card of [...document.cards].sort((left, right) => left.position - right.position)) {
+    const { id, title, details, assigneeId, priority, dueDate } = card;
+    cards[id] = { id, title, details, assigneeId, priority, dueDate };
+    cardIds.get(card.columnId)?.push(id);
+  }
+
+  return {
+    columns: columns.map((column) => ({ id: column.id, title: column.title, cardIds: cardIds.get(column.id) ?? [] })),
+    cards,
+  };
+};
+
+export const boardStateToUpdate = (version: number, state: BoardData): BoardUpdate => ({
+  version,
+  columns: state.columns.map((column, position) => ({ id: column.id, title: column.title, position })),
+  cards: state.columns.flatMap((column) =>
+    column.cardIds.map((cardId, position) => ({ ...state.cards[cardId], columnId: column.id, position })),
+  ),
+});
+
+export const fetchBoard = (boardId: string) => request<BoardDocument>(`/api/boards/${boardId}`);
+
+export const saveBoard = async (boardId: string, update: BoardUpdate, source: SaveSource = "user"): Promise<BoardDocument> => {
+  try {
+    return await request<BoardDocument>(`/api/boards/${boardId}${source === "ai" ? "?source=ai" : ""}`, { method: "PUT", body: update });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 412) throw new BoardConflictError();
+    throw error;
+  }
 };

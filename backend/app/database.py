@@ -1,10 +1,8 @@
-import json
 import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 from app.passwords import hash_password
@@ -15,23 +13,12 @@ DEFAULT_COLUMNS = [
     ("in-progress", "In Progress"),
     ("done", "Done"),
 ]
+# The current UTC time in the same ISO 8601 form as now(), for use inside SQL.
+_NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')"
 
 
-class BoardNotFoundError(Exception):
+class UsernameTakenError(Exception):
     pass
-
-
-class BoardIdentityError(Exception):
-    pass
-
-
-class BoardVersionError(Exception):
-    pass
-
-
-class NonEmptyColumnError(Exception):
-    def __init__(self, column_id: str) -> None:
-        self.column_id = column_id
 
 
 def database_path() -> Path:
@@ -114,7 +101,55 @@ MIGRATIONS: list[list[str]] = [
         """CREATE TRIGGER board_events_no_delete BEFORE DELETE ON board_events
             BEGIN SELECT RAISE(ABORT, 'board_events is append-only'); END""",
     ],
+    # 8: organizations with role-based memberships; many boards per organization; card fields; comments.
+    # boards is rebuilt (its user_id column was UNIQUE NOT NULL), so initialize_database runs migrations
+    # with foreign key enforcement off and checks foreign keys before committing.
+    [
+        """CREATE TABLE organizations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            created_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE memberships (
+            organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+            PRIMARY KEY (organization_id, user_id)
+        )""",
+        "CREATE INDEX memberships_user_id_idx ON memberships(user_id)",
+        f"""INSERT INTO organizations (id, name, created_at)
+            SELECT 'org-' || id, coalesce(display_name, username) || '''s workspace', {_NOW_SQL} FROM users""",
+        "INSERT INTO memberships (organization_id, user_id, role) SELECT 'org-' || id, id, 'admin' FROM users",
+        """CREATE TABLE boards_new (
+            id TEXT PRIMARY KEY,
+            organization_id TEXT NOT NULL REFERENCES organizations(id),
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            version INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            archived_at TEXT
+        )""",
+        f"""INSERT INTO boards_new (id, organization_id, name, version, created_at)
+            SELECT id, 'org-' || user_id, 'My board', version, {_NOW_SQL} FROM boards""",
+        "DROP TABLE boards",
+        "ALTER TABLE boards_new RENAME TO boards",
+        "CREATE INDEX boards_organization_id_idx ON boards(organization_id)",
+        "ALTER TABLE cards ADD COLUMN assignee_id TEXT REFERENCES users(id)",
+        "ALTER TABLE cards ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'urgent'))",
+        "ALTER TABLE cards ADD COLUMN due_date TEXT",
+        """CREATE TABLE comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+            author_id TEXT NOT NULL REFERENCES users(id),
+            body TEXT NOT NULL CHECK (length(trim(body)) > 0),
+            created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX comments_card_id_idx ON comments(card_id, id)",
+    ],
 ]
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def migrate(connection: sqlite3.Connection) -> None:
@@ -126,38 +161,36 @@ def migrate(connection: sqlite3.Connection) -> None:
 
 
 def initialize_database() -> None:
-    with closing(connect_database()) as connection, connection:
-        # sqlite3 does not open implicit transactions for DDL, so begin explicitly
-        # to make the migrations and seeding atomic.
-        connection.execute("BEGIN IMMEDIATE")
-        migrate(connection)
-        _seed_default_board(connection)
+    with closing(connect_database()) as connection:
+        # Rebuilding a referenced table (migration 8) needs foreign keys off. The setting cannot
+        # change inside a transaction, so it is set first and the result is checked before commit.
+        connection.execute("PRAGMA foreign_keys = OFF")
+        with connection:
+            # sqlite3 does not open implicit transactions for DDL, so begin explicitly
+            # to make the migrations and seeding atomic.
+            connection.execute("BEGIN IMMEDIATE")
+            migrate(connection)
+            _seed_default_board(connection)
+            if connection.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError("Database migration left broken foreign keys")
 
 
 def _seed_default_board(connection: sqlite3.Connection) -> None:
-    connection.execute(
-        "INSERT OR IGNORE INTO users (id, username) VALUES (?, ?)",
-        ("user", "user"),
-    )
-    stored_hash = connection.execute(
-        "SELECT password_hash FROM users WHERE id = ?", ("user",)
-    ).fetchone()["password_hash"]
+    connection.execute("INSERT OR IGNORE INTO users (id, username) VALUES ('user', 'user')")
+    stored_hash = connection.execute("SELECT password_hash FROM users WHERE id = 'user'").fetchone()["password_hash"]
     if stored_hash is None:
-        connection.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?", (hash_password("password"), "user")
-        )
+        connection.execute("UPDATE users SET password_hash = ? WHERE id = 'user'", (hash_password("password"),))
     connection.execute(
-        "INSERT OR IGNORE INTO boards (id, user_id) VALUES (?, ?)",
-        ("board-user", "user"),
+        "INSERT OR IGNORE INTO organizations (id, name, created_at) VALUES ('org-user', ?, ?)",
+        ("user's workspace", now()),
     )
-    board_id = connection.execute(
-        "SELECT id FROM boards WHERE user_id = ?", ("user",)
-    ).fetchone()["id"]
-    column_count = connection.execute(
-        'SELECT COUNT(*) FROM "columns" WHERE board_id = ?', (board_id,)
-    ).fetchone()[0]
-    if column_count == 0:
-        _insert_default_columns(connection, board_id, [column_id for column_id, _ in DEFAULT_COLUMNS])
+    connection.execute("INSERT OR IGNORE INTO memberships VALUES ('org-user', 'user', 'admin')")
+    connection.execute(
+        "INSERT OR IGNORE INTO boards (id, organization_id, name, created_at) VALUES ('board-user', 'org-user', 'My board', ?)",
+        (now(),),
+    )
+    if not connection.execute('SELECT 1 FROM "columns" WHERE board_id = ?', ("board-user",)).fetchone():
+        _insert_default_columns(connection, "board-user", [column_id for column_id, _ in DEFAULT_COLUMNS])
 
 
 def _insert_default_columns(connection: sqlite3.Connection, board_id: str, column_ids: list[str]) -> None:
@@ -170,9 +203,45 @@ def _insert_default_columns(connection: sqlite3.Connection, board_id: str, colum
     )
 
 
+def create_board(connection: sqlite3.Connection, organization_id: str, name: str) -> str:
+    # Column ids are global primary keys, so every new board needs its own.
+    board_id = str(uuid4())
+    connection.execute(
+        "INSERT INTO boards (id, organization_id, name, created_at) VALUES (?, ?, ?, ?)",
+        (board_id, organization_id, name, now()),
+    )
+    _insert_default_columns(connection, board_id, [str(uuid4()) for _ in DEFAULT_COLUMNS])
+    return board_id
+
+
+def create_organization(connection: sqlite3.Connection, admin_id: str, name: str) -> str:
+    """Create an organization with one board, administered by admin_id."""
+    organization_id = str(uuid4())
+    connection.execute("INSERT INTO organizations (id, name, created_at) VALUES (?, ?, ?)", (organization_id, name, now()))
+    connection.execute("INSERT INTO memberships VALUES (?, ?, 'admin')", (organization_id, admin_id))
+    create_board(connection, organization_id, "My board")
+    return organization_id
+
+
+def create_password_user(username: str, password: str, name: str | None) -> str:
+    """Create a user with a personal workspace. Raises UsernameTakenError."""
+    user_id = str(uuid4())
+    password_hash = hash_password(password)
+    with closing(connect_database()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM users WHERE username = ? OR email = ?", (username, username)).fetchone():
+            raise UsernameTakenError
+        connection.execute(
+            "INSERT INTO users (id, username, password_hash, display_name) VALUES (?, ?, ?, ?)",
+            (user_id, username, password_hash, name),
+        )
+        create_organization(connection, user_id, f"{name or username}'s workspace")
+    return user_id
+
+
 def find_or_create_google_user(google_sub: str, email: str, name: str | None, picture: str | None) -> str:
-    """Return the user id for a Google account, creating the user and a default board on first sign-in.
-    Email, name, and photo are refreshed on every sign-in."""
+    """Return the user id for a Google account, creating the user and a personal workspace on first
+    sign-in. Email, name, and photo are refreshed on every sign-in."""
     with closing(connect_database()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         user = connection.execute("SELECT id FROM users WHERE google_sub = ?", (google_sub,)).fetchone()
@@ -183,15 +252,23 @@ def find_or_create_google_user(google_sub: str, email: str, name: str | None, pi
             )
             return user["id"]
 
-        # Column ids are global primary keys, so every new board needs its own.
-        user_id, board_id = str(uuid4()), str(uuid4())
+        user_id = str(uuid4())
         connection.execute(
             "INSERT INTO users (id, username, email, google_sub, display_name, avatar_url) VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, email, email, google_sub, name, picture),
         )
-        connection.execute("INSERT INTO boards (id, user_id) VALUES (?, ?)", (board_id, user_id))
-        _insert_default_columns(connection, board_id, [str(uuid4()) for _ in DEFAULT_COLUMNS])
+        create_organization(connection, user_id, f"{name or email}'s workspace")
         return user_id
+
+
+def public_user(row: sqlite3.Row) -> dict[str, str | None]:
+    return {
+        "userId": row["id"],
+        "username": row["username"],
+        "name": row["display_name"] or row["username"],
+        "email": row["email"],
+        "avatarUrl": row["avatar_url"],
+    }
 
 
 def get_profile(user_id: str) -> dict[str, str | None] | None:
@@ -199,218 +276,4 @@ def get_profile(user_id: str) -> dict[str, str | None] | None:
         user = connection.execute(
             "SELECT id, username, email, display_name, avatar_url FROM users WHERE id = ?", (user_id,)
         ).fetchone()
-    if user is None:
-        return None
-    return {
-        "userId": user["id"],
-        "username": user["username"],
-        "name": user["display_name"] or user["username"],
-        "email": user["email"],
-        "avatarUrl": user["avatar_url"],
-    }
-
-
-def get_board(user_id: str) -> dict[str, Any] | None:
-    with closing(connect_database()) as connection, connection:
-        user = connection.execute(
-            "SELECT id, username FROM users WHERE id = ?", (user_id,)
-        ).fetchone()
-        if user is None:
-            return None
-        board = connection.execute(
-            "SELECT id, version FROM boards WHERE user_id = ?", (user_id,)
-        ).fetchone()
-        if board is None:
-            return None
-
-        columns = connection.execute(
-            'SELECT id, title, position FROM "columns" WHERE board_id = ? ORDER BY position',
-            (board["id"],),
-        ).fetchall()
-        cards = connection.execute(
-            """
-            SELECT cards.id, cards.column_id, cards.title, cards.details, cards.position
-            FROM cards
-            JOIN "columns" ON "columns".id = cards.column_id
-            WHERE "columns".board_id = ?
-            ORDER BY "columns".position, cards.position
-            """,
-            (board["id"],),
-        ).fetchall()
-        return {
-            "user": {"id": user["id"], "username": user["username"]},
-            "board": {
-                "id": board["id"],
-                "userId": user["id"],
-                "version": board["version"],
-                "columns": [dict(column) for column in columns],
-                "cards": [
-                    {
-                        "id": card["id"],
-                        "columnId": card["column_id"],
-                        "title": card["title"],
-                        "details": card["details"],
-                        "position": card["position"],
-                    }
-                    for card in cards
-                ],
-            },
-        }
-
-
-def _ids_by_position(items: list[dict[str, Any]]) -> list[str]:
-    return [item["id"] for item in sorted(items, key=lambda item: item["position"])]
-
-
-def _order_changed(before: list[str], after: list[str]) -> bool:
-    """True if the ids present in both lists are in a different relative order."""
-    common = set(before) & set(after)
-    return [id for id in before if id in common] != [id for id in after if id in common]
-
-
-def diff_board(before: dict[str, Any], after: dict[str, Any]) -> list[tuple[str, str, str, dict[str, Any]]]:
-    """Return (action, entity_type, entity_id, details) for each change between two boards.
-    Details carry titles, so an event stays readable after its card or column is gone."""
-    events: list[tuple[str, str, str, dict[str, Any]]] = []
-    old_columns = {column["id"]: column for column in before["columns"]}
-    new_columns = {column["id"]: column for column in after["columns"]}
-    column_titles = {id: column["title"] for id, column in (old_columns | new_columns).items()}
-
-    for column in after["columns"]:
-        old = old_columns.get(column["id"])
-        if old is None:
-            events.append(("column_added", "column", column["id"], {"title": column["title"]}))
-        elif old["title"] != column["title"]:
-            events.append(("column_renamed", "column", column["id"], {"from": old["title"], "to": column["title"]}))
-    for column in before["columns"]:
-        if column["id"] not in new_columns:
-            events.append(("column_deleted", "column", column["id"], {"title": column["title"]}))
-    new_order = _ids_by_position(after["columns"])
-    if _order_changed(_ids_by_position(before["columns"]), new_order):
-        events.append(("columns_reordered", "board", after["id"], {"order": [column_titles[id] for id in new_order]}))
-
-    old_cards = {card["id"]: card for card in before["cards"]}
-    new_card_ids = {card["id"] for card in after["cards"]}
-    for card in after["cards"]:
-        old = old_cards.get(card["id"])
-        if old is None:
-            events.append(("card_created", "card", card["id"], {"title": card["title"], "column": column_titles[card["columnId"]]}))
-            continue
-        changes = {field: {"from": old[field], "to": card[field]} for field in ("title", "details") if old[field] != card[field]}
-        if changes:
-            events.append(("card_updated", "card", card["id"], {"title": card["title"], "changes": changes}))
-        if old["columnId"] != card["columnId"]:
-            events.append(("card_moved", "card", card["id"], {
-                "title": card["title"], "from": column_titles[old["columnId"]], "to": column_titles[card["columnId"]],
-            }))
-    for card in before["cards"]:
-        if card["id"] not in new_card_ids:
-            events.append(("card_deleted", "card", card["id"], {"title": card["title"]}))
-    for column in after["columns"]:
-        old_order = _ids_by_position([card for card in before["cards"] if card["columnId"] == column["id"]])
-        new_order = _ids_by_position([card for card in after["cards"] if card["columnId"] == column["id"]])
-        if _order_changed(old_order, new_order):
-            events.append(("cards_reordered", "column", column["id"], {"column": column["title"]}))
-    return events
-
-
-def _read_board(connection: sqlite3.Connection, board_id: str) -> dict[str, Any]:
-    columns = connection.execute('SELECT id, title, position FROM "columns" WHERE board_id = ?', (board_id,)).fetchall()
-    cards = connection.execute(
-        """
-        SELECT cards.id, cards.column_id AS columnId, cards.title, cards.details, cards.position
-        FROM cards JOIN "columns" ON "columns".id = cards.column_id
-        WHERE "columns".board_id = ?
-        """,
-        (board_id,),
-    ).fetchall()
-    return {"id": board_id, "columns": [dict(column) for column in columns], "cards": [dict(card) for card in cards]}
-
-
-def replace_board(user_id: str, board: dict[str, Any], source: str = "user") -> None:
-    """Replace the board and, in the same transaction, record one event per change."""
-    with closing(connect_database()) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        current_board = connection.execute(
-            "SELECT id, version FROM boards WHERE user_id = ?", (user_id,)
-        ).fetchone()
-        if current_board is None:
-            raise BoardNotFoundError
-        if board["id"] != current_board["id"]:
-            raise BoardIdentityError
-        if board["version"] != current_board["version"]:
-            raise BoardVersionError
-        connection.execute(
-            "UPDATE boards SET version = version + 1 WHERE id = ?", (current_board["id"],)
-        )
-
-        before = _read_board(connection, current_board["id"])
-        next_column_ids = {column["id"] for column in board["columns"]}
-        for card in before["cards"]:
-            if card["columnId"] not in next_column_ids:
-                raise NonEmptyColumnError(card["columnId"])
-
-        connection.execute(
-            'DELETE FROM cards WHERE column_id IN (SELECT id FROM "columns" WHERE board_id = ?)',
-            (current_board["id"],),
-        )
-        connection.execute('DELETE FROM "columns" WHERE board_id = ?', (current_board["id"],))
-        connection.executemany(
-            'INSERT INTO "columns" (id, board_id, title, position) VALUES (?, ?, ?, ?)',
-            [
-                (column["id"], current_board["id"], column["title"], column["position"])
-                for column in board["columns"]
-            ],
-        )
-        connection.executemany(
-            "INSERT INTO cards (id, column_id, title, details, position) VALUES (?, ?, ?, ?, ?)",
-            [
-                (
-                    card["id"],
-                    card["columnId"],
-                    card["title"],
-                    card["details"],
-                    card["position"],
-                )
-                for card in board["cards"]
-            ],
-        )
-        created_at = datetime.now(UTC).isoformat(timespec="seconds")
-        connection.executemany(
-            """INSERT INTO board_events
-               (board_id, board_version, actor_user_id, source, action, entity_type, entity_id, details, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            [
-                (current_board["id"], current_board["version"] + 1, user_id, source,
-                 action, entity_type, entity_id, json.dumps(details), created_at)
-                for action, entity_type, entity_id, details in diff_board(before, board)
-            ],
-        )
-
-
-def list_board_events(user_id: str, limit: int) -> list[dict[str, Any]]:
-    """Newest first, from the user's own board only."""
-    with closing(connect_database()) as connection:
-        events = connection.execute(
-            """
-            SELECT board_events.* FROM board_events
-            JOIN boards ON boards.id = board_events.board_id
-            WHERE boards.user_id = ?
-            ORDER BY board_events.id DESC LIMIT ?
-            """,
-            (user_id, limit),
-        ).fetchall()
-    return [
-        {
-            "id": event["id"],
-            "boardVersion": event["board_version"],
-            "actorUserId": event["actor_user_id"],
-            "source": event["source"],
-            "action": event["action"],
-            "entityType": event["entity_type"],
-            "entityId": event["entity_id"],
-            "details": json.loads(event["details"]),
-            "createdAt": event["created_at"],
-        }
-        for event in events
-    ]
+    return public_user(user) if user else None

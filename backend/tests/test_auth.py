@@ -101,7 +101,7 @@ class AuthTests(AppTestCase):
         self.assertNotIn("set-cookie", response.headers)
 
         self.login()
-        response = self.client.put("/api/board", data={"board": "x"})
+        response = self.client.put("/api/boards/board-user", data={"board": "x"})
         self.assertEqual(response.status_code, 422)
 
 

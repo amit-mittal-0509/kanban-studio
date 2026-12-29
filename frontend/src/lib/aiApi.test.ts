@@ -42,6 +42,6 @@ describe("AI proposal application", () => {
     const locallyProposed = applyProposal(initialData, [operation]);
     const retried = applyProposal(locallyProposed, [operation]);
     expect(retried.columns[0].cardIds.filter((id) => id === "retry-card")).toHaveLength(1);
-    expect(retried.cards["retry-card"]).toEqual({ id: "retry-card", title: "Retry task", details: "Notes" });
+    expect(retried.cards["retry-card"]).toEqual({ id: "retry-card", title: "Retry task", details: "Notes", assigneeId: null, priority: "medium", dueDate: null });
   });
 });

@@ -20,12 +20,12 @@ describe("AiChatSidebar", () => {
     vi.stubGlobal("fetch", fetchMock);
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={onConfirm} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={onConfirm} />);
 
     await user.type(screen.getByLabelText("Message the AI assistant"), "Add a release card{enter}");
     expect(await screen.findByRole("region", { name: "AI proposed changes" })).toBeInTheDocument();
     expect(onConfirm).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledWith("/api/ai/chat", expect.objectContaining({ method: "POST" }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/boards/board-user/ai/chat", expect.objectContaining({ method: "POST" }));
 
     await user.click(screen.getByRole("button", { name: "Confirm and apply" }));
     expect(onConfirm).toHaveBeenCalledWith(proposalResponse.proposal.operations);
@@ -45,7 +45,7 @@ describe("AiChatSidebar", () => {
       },
     }) }));
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
     await user.type(screen.getByLabelText("Message the AI assistant"), "Archive it{enter}");
 
     const review = await screen.findByRole("region", { name: "AI proposed changes" });
@@ -58,7 +58,7 @@ describe("AiChatSidebar", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => proposalResponse }));
     const onConfirm = vi.fn();
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={onConfirm} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={onConfirm} />);
     await user.type(screen.getByLabelText("Message the AI assistant"), "Add a release card{enter}");
     await screen.findByRole("region", { name: "AI proposed changes" });
     await user.click(screen.getByRole("button", { name: "Discard" }));
@@ -69,7 +69,7 @@ describe("AiChatSidebar", () => {
   it("keeps a normal answer without opening a proposal review", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ assistantText: "There are four stages.", proposal: null }) }));
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
     await user.type(screen.getByLabelText("Message the AI assistant"), "How many stages?{enter}");
     expect(await screen.findByText("There are four stages.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "AI proposed changes" })).not.toBeInTheDocument();
@@ -79,7 +79,7 @@ describe("AiChatSidebar", () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ assistantText: "Board answer.", proposal: null }) });
     vi.stubGlobal("fetch", fetchMock);
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
     const input = screen.getByLabelText("Message the AI assistant");
     await user.type(input, "First question{enter}");
     await screen.findByText("Board answer.");
@@ -96,7 +96,7 @@ describe("AiChatSidebar", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => proposalResponse }));
     const onConfirm = vi.fn().mockRejectedValue(new Error("save failed"));
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={onConfirm} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={onConfirm} />);
     await user.type(screen.getByLabelText("Message the AI assistant"), "Add a release card{enter}");
     await screen.findByRole("region", { name: "AI proposed changes" });
     await user.click(screen.getByRole("button", { name: "Confirm and apply" }));
@@ -107,7 +107,7 @@ describe("AiChatSidebar", () => {
   it("shows a request failure and keeps the unsent text", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     const user = userEvent.setup();
-    render(<AiChatSidebar open board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
+    render(<AiChatSidebar open boardId="board-user" board={initialData} onClose={() => undefined} onConfirm={vi.fn()} />);
     const input = screen.getByLabelText("Message the AI assistant");
     await user.type(input, "Keep this message{enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("offline");

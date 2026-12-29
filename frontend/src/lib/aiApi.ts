@@ -1,4 +1,4 @@
-import type { BoardData } from "@/lib/kanban";
+import { cardDefaults, type BoardData } from "@/lib/kanban";
 
 export type ChatTurn = { role: "user" | "assistant"; content: string };
 
@@ -28,7 +28,7 @@ export const applyProposal = (board: BoardData, operations: AiOperation[]): Boar
         if (column.cardIds.includes(operation.id)) continue;
         throw new Error("The proposal card id is already in use.");
       }
-      next.cards[operation.id] = { id: operation.id, title: operation.title, details: operation.details };
+      next.cards[operation.id] = { id: operation.id, title: operation.title, details: operation.details, ...cardDefaults };
       column.cardIds.push(operation.id);
     } else if (operation.type === "update_card") {
       const card = next.cards[operation.id];
@@ -68,8 +68,8 @@ export const applyProposal = (board: BoardData, operations: AiOperation[]): Boar
   return next;
 };
 
-export const sendChat = async (message: string, history: ChatTurn[]): Promise<ChatResponse> => {
-  const response = await fetch("/api/ai/chat", {
+export const sendChat = async (boardId: string, message: string, history: ChatTurn[]): Promise<ChatResponse> => {
+  const response = await fetch(`/api/boards/${boardId}/ai/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",

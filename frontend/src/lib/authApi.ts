@@ -1,3 +1,5 @@
+import { request } from "@/lib/http";
+
 const post = (url: string, body?: unknown) =>
   fetch(url, {
     method: "POST",
@@ -37,3 +39,7 @@ const googleErrors: Record<string, string> = {
 
 // The Google callback redirects to /?login_error=<code>; map the code to a message.
 export const googleLoginMessage = (code: string) => googleErrors[code] ?? "Google sign-in failed. Try again.";
+
+// Creates the account, signs it in, and resolves to its profile. Rejects with ApiError (409 taken, 429 throttled).
+export const signUp = (username: string, password: string, name: string) =>
+  request<Profile>("/api/signup", { method: "POST", body: { username, password, name: name || null } });

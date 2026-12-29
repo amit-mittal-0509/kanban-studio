@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { addCard, addColumn, deleteCard, deleteColumn, initialData, moveCard, renameColumn, updateCard, type Column } from "@/lib/kanban";
+import { describe, expect, it, vi } from "vitest";
+import { addCard, addColumn, cardDefaults, createId, deleteCard, deleteColumn, initialData, moveCard, moveCardToColumn, renameColumn, updateCard, type Column } from "@/lib/kanban";
 
 describe("moveCard", () => {
   const baseColumns: Column[] = [
@@ -27,7 +27,7 @@ describe("moveCard", () => {
 
 describe("board updates", () => {
   it("adds, updates, and deletes a card without mutating the input", () => {
-    const card = { id: "card-new", title: "New", details: "" };
+    const card = { id: "card-new", title: "New", details: "", ...cardDefaults };
     const added = addCard(initialData, "col-done", card);
     expect(added.columns.at(-1)?.cardIds.at(-1)).toBe("card-new");
 
@@ -45,5 +45,24 @@ describe("board updates", () => {
     const renamed = renameColumn(added, "col-qa", "Quality");
     expect(renamed.columns.at(-1)?.title).toBe("Quality");
     expect(deleteColumn(renamed, "col-qa").columns).toEqual(initialData.columns);
+  });
+});
+
+describe("moveCardToColumn", () => {
+  it("moves a card to the end of another column and leaves it if it is already there", () => {
+    const moved = moveCardToColumn(initialData, "card-1", "col-done");
+    expect(moved.columns.find((column) => column.id === "col-done")?.cardIds).toEqual(["card-7", "card-8", "card-1"]);
+    expect(moved.columns[0].cardIds).toEqual(["card-2"]);
+    expect(moveCardToColumn(initialData, "card-1", "col-backlog")).toBe(initialData);
+  });
+});
+
+describe("createId", () => {
+  it("makes unique prefixed ids without crypto.randomUUID, which plain HTTP pages lack", () => {
+    const randomUUID = vi.spyOn(crypto, "randomUUID");
+    const ids = new Set(Array.from({ length: 50 }, () => createId("card")));
+    expect(ids.size).toBe(50);
+    expect([...ids][0]).toMatch(/^card-[0-9a-f]{32}$/);
+    expect(randomUUID).not.toHaveBeenCalled();
   });
 });

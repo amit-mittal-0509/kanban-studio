@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from app.ai_client import OpenRouterError
-from tests.helpers import AppTestCase
+from tests.helpers import AppTestCase, editable
 
 
 class AiProposalApiTests(AppTestCase):
@@ -12,7 +12,7 @@ class AiProposalApiTests(AppTestCase):
         self.sign_in()
 
     def get_board(self) -> dict:
-        return self.client.get("/api/board").json()
+        return self.board()
 
     def test_returns_valid_proposal_without_persisting_it(self) -> None:
         before = self.get_board()
@@ -25,7 +25,7 @@ class AiProposalApiTests(AppTestCase):
 
         with patch("app.ai_proposals.complete", model_reply):
             response = self.client.post(
-                "/api/ai/chat",
+                "/api/boards/board-user/ai/chat",
                 json={"message": "Add a release task", "history": [{"role": "assistant", "content": "Prior assistant note"}]},
             )
 
@@ -42,7 +42,7 @@ class AiProposalApiTests(AppTestCase):
             return '{"assistantText":"The board has four columns.","proposal":null}'
 
         with patch("app.ai_proposals.complete", model_reply):
-            response = self.client.post("/api/ai/chat", json={"message": "How many stages?"})
+            response = self.client.post("/api/boards/board-user/ai/chat", json={"message": "How many stages?"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
@@ -55,7 +55,7 @@ class AiProposalApiTests(AppTestCase):
             return "This is not JSON"
 
         with patch("app.ai_proposals.complete", model_reply):
-            response = self.client.post("/api/ai/chat", json={"message": "Add a task"})
+            response = self.client.post("/api/boards/board-user/ai/chat", json={"message": "Add a task"})
 
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json()["detail"], "The assistant returned an invalid proposal")
@@ -70,16 +70,16 @@ class AiProposalApiTests(AppTestCase):
 
             if operations[0]["type"] == "delete_column":
                 board = self.get_board()
-                board["board"]["cards"] = [{"id": "card-in-backlog", "columnId": "backlog", "title": "Keep this card", "details": "", "position": 0}]
-                self.assertEqual(self.client.put("/api/board", json=board).status_code, 200)
+                board["cards"] = [{"id": "card-in-backlog", "columnId": "backlog", "title": "Keep this card", "details": "", "position": 0}]
+                self.assertEqual(self.client.put("/api/boards/board-user", json=editable(board)).status_code, 200)
             with patch("app.ai_proposals.complete", model_reply):
-                response = self.client.post("/api/ai/chat", json={"message": "Change the board"})
+                response = self.client.post("/api/boards/board-user/ai/chat", json={"message": "Change the board"})
             self.assertEqual(response.status_code, 502)
 
     def test_allows_later_operations_on_a_moved_card(self) -> None:
         board = self.get_board()
-        board["board"]["cards"] = [{"id": "card-1", "columnId": "backlog", "title": "Task", "details": "", "position": 0}]
-        self.assertEqual(self.client.put("/api/board", json=board).status_code, 200)
+        board["cards"] = [{"id": "card-1", "columnId": "backlog", "title": "Task", "details": "", "position": 0}]
+        self.assertEqual(self.client.put("/api/boards/board-user", json=editable(board)).status_code, 200)
 
         async def model_reply(_: str) -> str:
             return json.dumps({"assistantText": "Done.", "proposal": {"summary": "Move and rename", "operations": [
@@ -89,7 +89,7 @@ class AiProposalApiTests(AppTestCase):
             ]}})
 
         with patch("app.ai_proposals.complete", model_reply):
-            response = self.client.post("/api/ai/chat", json={"message": "Finish it"})
+            response = self.client.post("/api/boards/board-user/ai/chat", json={"message": "Finish it"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(response.json()["proposal"]["operations"]), 3)
 
@@ -98,12 +98,12 @@ class AiProposalApiTests(AppTestCase):
             return json.dumps({"assistantText": "Review this.", "proposal": {"summary": "Change", "operations": operations}})
 
         with patch("app.ai_proposals.complete", model_reply):
-            return self.client.post("/api/ai/chat", json={"message": "Change the board"})
+            return self.client.post("/api/boards/board-user/ai/chat", json={"message": "Change the board"})
 
     def test_later_operations_can_use_temporary_ids_of_new_items(self) -> None:
         board = self.get_board()
-        board["board"]["cards"] = [{"id": "card-1", "columnId": "done", "title": "Ship release", "details": "", "position": 0}]
-        self.assertEqual(self.client.put("/api/board", json=board).status_code, 200)
+        board["cards"] = [{"id": "card-1", "columnId": "done", "title": "Ship release", "details": "", "position": 0}]
+        self.assertEqual(self.client.put("/api/boards/board-user", json=editable(board)).status_code, 200)
 
         response = self.propose([
             {"type": "add_column", "id": "new-1", "title": "Archive"},
@@ -126,8 +126,8 @@ class AiProposalApiTests(AppTestCase):
 
     def test_partial_update_omits_unset_fields_so_the_save_is_valid(self) -> None:
         board = self.get_board()
-        board["board"]["cards"] = [{"id": "card-1", "columnId": "backlog", "title": "Old", "details": "Keep me", "position": 0}]
-        self.assertEqual(self.client.put("/api/board", json=board).status_code, 200)
+        board["cards"] = [{"id": "card-1", "columnId": "backlog", "title": "Old", "details": "Keep me", "position": 0}]
+        self.assertEqual(self.client.put("/api/boards/board-user", json=editable(board)).status_code, 200)
 
         response = self.propose([{"type": "update_card", "id": "card-1", "title": "New"}])
 
@@ -136,9 +136,9 @@ class AiProposalApiTests(AppTestCase):
         self.assertEqual(operation, {"type": "update_card", "id": "card-1", "title": "New"})
         # Apply it the way the browser does (every present field) and save.
         board = self.get_board()
-        board["board"]["cards"][0].update({key: operation[key] for key in ("title", "details") if key in operation})
-        self.assertEqual(self.client.put("/api/board", json=board).status_code, 200)
-        self.assertEqual(self.get_board()["board"]["cards"][0]["details"], "Keep me")
+        board["cards"][0].update({key: operation[key] for key in ("title", "details") if key in operation})
+        self.assertEqual(self.client.put("/api/boards/board-user", json=editable(board)).status_code, 200)
+        self.assertEqual(self.get_board()["cards"][0]["details"], "Keep me")
 
     def test_rejects_title_used_as_id_and_reused_temporary_ids(self) -> None:
         for operations in (
@@ -156,7 +156,7 @@ class AiProposalApiTests(AppTestCase):
             raise OpenRouterError("OpenRouter returned HTTP 429")
 
         with patch("app.ai_proposals.complete", model_failure):
-            response = self.client.post("/api/ai/chat", json={"message": "Add a task"})
+            response = self.client.post("/api/boards/board-user/ai/chat", json={"message": "Add a task"})
 
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json()["detail"], "OpenRouter returned HTTP 429")
@@ -164,8 +164,8 @@ class AiProposalApiTests(AppTestCase):
 
     def test_requires_auth_and_bounds_history(self) -> None:
         client = self.new_client()
-        self.assertEqual(client.post("/api/ai/chat", json={"message": "Hi"}).status_code, 401)
-        response = self.client.post("/api/ai/chat", json={
+        self.assertEqual(client.post("/api/boards/board-user/ai/chat", json={"message": "Hi"}).status_code, 401)
+        response = self.client.post("/api/boards/board-user/ai/chat", json={
             "message": "Hi",
             "history": [{"role": "user", "content": "Hi"}] * 13,
         })

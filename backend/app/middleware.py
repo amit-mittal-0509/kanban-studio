@@ -9,13 +9,21 @@ from pathlib import Path
 
 from fastapi import Request, Response
 
-request_log = logging.getLogger("pm.requests")
-if not request_log.handlers:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(logging.Formatter("%(message)s"))
-    request_log.addHandler(handler)
-    request_log.setLevel(logging.INFO)
-    request_log.propagate = False
+def json_line_logger(name: str) -> logging.Logger:
+    """A logger that writes each message (a JSON line) as-is to stdout, which is the container log."""
+    logger = logging.getLogger(name)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+    return logger
+
+
+request_log = json_line_logger("pm.requests")
+# Why a sign-in failed; never tokens, claims, or secrets.
+auth_log = json_line_logger("pm.auth")
 
 _INLINE_SCRIPT = re.compile(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", re.DOTALL)
 

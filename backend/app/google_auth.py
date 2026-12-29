@@ -16,17 +16,21 @@ ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 CALLBACK_PATH = "/api/auth/google/callback"
 FLOW_COOKIE = "pm_google_flow"
 FLOW_MAX_AGE = 10 * 60
+# Seconds of clock difference allowed when checking the ID token's iat and exp. Without it, a server
+# clock even one second behind Google's rejects every fresh token as "not yet valid".
+CLOCK_SKEW = 60
 
 # Tests replace this with an httpx.MockTransport so no request reaches Google.
 http_transport: httpx.AsyncBaseTransport | None = None
 
 
 class GoogleLoginError(Exception):
-    """A failed Google sign-in. `code` is a fixed value safe to show the user."""
+    """A failed Google sign-in. `code` is a fixed value safe to show the user; `reason` is for the log."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, reason: str = "") -> None:
         super().__init__(code)
         self.code = code
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -78,9 +82,9 @@ async def complete_login(code: str, state: str, flow_cookie: str | None) -> Goog
     try:
         expected_state, nonce, verifier = (flow_cookie or "").split(".")
     except ValueError as error:
-        raise GoogleLoginError("failed") from error
+        raise GoogleLoginError("failed", "missing or malformed flow cookie") from error
     if not hmac.compare_digest(state, expected_state):
-        raise GoogleLoginError("failed")
+        raise GoogleLoginError("failed", "state does not match the flow cookie")
 
     try:
         async with httpx.AsyncClient(transport=http_transport, timeout=15) as client:
@@ -108,17 +112,18 @@ async def complete_login(code: str, state: str, flow_cookie: str | None) -> Goog
             algorithms=["RS256"],
             audience=_client_id(),
             issuer=ISSUERS,
+            leeway=CLOCK_SKEW,
             options={"require": ["exp", "iat", "iss", "aud", "sub"]},
         )
     except (jwt.PyJWTError, KeyError) as error:
         raise GoogleLoginError("failed") from error
     if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
-        raise GoogleLoginError("failed")
+        raise GoogleLoginError("failed", "nonce does not match")
     if claims.get("email_verified") is not True or not claims.get("email"):
-        raise GoogleLoginError("unverified")
+        raise GoogleLoginError("unverified", "email missing or not verified")
     email = str(claims["email"]).lower()
     if email not in _allowed_emails():
-        raise GoogleLoginError("not_allowed")
+        raise GoogleLoginError("not_allowed", "email not in GOOGLE_ALLOWED_EMAILS")
     return GoogleIdentity(
         sub=str(claims["sub"]), email=email, name=claims.get("name") or None, picture=claims.get("picture") or None
     )

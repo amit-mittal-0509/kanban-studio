@@ -2,11 +2,7 @@ import sqlite3
 import unittest
 from contextlib import closing
 
-from tests.helpers import AppTestCase
-
-
-def card(id: str, column: str, title: str, position: int, details: str = "") -> dict:
-    return {"id": id, "columnId": column, "title": title, "details": details, "position": position}
+from tests.helpers import AppTestCase, card, editable
 
 
 class BoardEventTests(AppTestCase):
@@ -14,15 +10,8 @@ class BoardEventTests(AppTestCase):
         super().setUp()
         self.sign_in()
 
-    def save(self, change, source: str | None = None) -> dict:
-        document = self.client.get("/api/board").json()
-        change(document["board"])
-        response = self.client.put("/api/board", json=document, params={"source": source} if source else None)
-        self.assertEqual(response.status_code, 200, response.text)
-        return response.json()
-
     def events(self, **params) -> list[dict]:
-        response = self.client.get("/api/board/events", params=params)
+        response = self.client.get("/api/boards/board-user/events", params=params)
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["events"]
 
@@ -84,14 +73,28 @@ class BoardEventTests(AppTestCase):
         self.save(delete_first)
         self.assertEqual([action for action, _, _ in self.actions()], ["column_deleted"])
 
+    def test_card_field_changes_record_readable_values(self) -> None:
+        self.save(self.add_cards)
+        self.save(lambda board: board.update(cards=[
+            card("a", "backlog", "Write spec", 0, assigneeId="user", priority="urgent", dueDate="2027-02-01"),
+            card("b", "backlog", "Review spec", 1),
+        ]))
+        self.assertEqual(self.actions()[-1], ("card_updated", "a", {"title": "Write spec", "changes": {
+            "assigneeId": {"from": None, "to": "user"},
+            "priority": {"from": "medium", "to": "urgent"},
+            "dueDate": {"from": None, "to": "2027-02-01"},
+        }}))
+
     def test_events_record_version_actor_source_and_time(self) -> None:
         self.save(lambda board: board["columns"][0].update(title="Mine"))
         self.save(lambda board: board["columns"][0].update(title="AI"), source="ai")
         newest, oldest = self.events()
-        self.assertEqual((oldest["source"], oldest["boardVersion"], oldest["actorUserId"]), ("user", 1, "user"))
+        self.assertEqual((oldest["source"], oldest["boardVersion"], oldest["actorUserId"], oldest["actorName"]),
+                         ("user", 1, "user", "user"))
         self.assertEqual((newest["source"], newest["boardVersion"]), ("ai", 2))
         self.assertRegex(newest["createdAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
-        self.assertEqual(self.client.put("/api/board?source=robot", json=self.client.get("/api/board").json()).status_code, 422)
+        response = self.client.put("/api/boards/board-user?source=robot", json=editable(self.board()))
+        self.assertEqual(response.status_code, 422)
 
     def test_unchanged_save_records_nothing(self) -> None:
         self.save(lambda board: None)
@@ -100,16 +103,15 @@ class BoardEventTests(AppTestCase):
     def test_failed_saves_record_nothing(self) -> None:
         self.save(self.add_cards)
         before = self.event_count()
-        document = self.client.get("/api/board").json()
+        update = editable(self.board())
 
-        stale = {**document, "board": {**document["board"], "version": 0, "cards": []}}
-        self.assertEqual(self.client.put("/api/board", json=stale).status_code, 412)
-        nonempty = {**document, "board": {**document["board"], "columns": document["board"]["columns"][1:], "cards": []}}
-        for position, column in enumerate(nonempty["board"]["columns"]):
-            column["position"] = position
-        self.assertEqual(self.client.put("/api/board", json=nonempty).status_code, 409)
-        invalid = {**document, "board": {**document["board"], "cards": [card("a", "backlog", "x", 5)]}}
-        self.assertEqual(self.client.put("/api/board", json=invalid).status_code, 422)
+        stale = {**update, "version": 0, "cards": []}
+        self.assertEqual(self.client.put("/api/boards/board-user", json=stale).status_code, 412)
+        columns = [{**column, "position": position} for position, column in enumerate(update["columns"][1:])]
+        nonempty = {**update, "columns": columns, "cards": []}
+        self.assertEqual(self.client.put("/api/boards/board-user", json=nonempty).status_code, 409)
+        invalid = {**update, "cards": [card("a", "backlog", "x", 5)]}
+        self.assertEqual(self.client.put("/api/boards/board-user", json=invalid).status_code, 422)
 
         self.assertEqual(self.event_count(), before)
 
@@ -125,18 +127,16 @@ class BoardEventTests(AppTestCase):
         for title in ("One", "Two", "Three"):
             self.save(lambda board, title=title: board["columns"][0].update(title=title))
         self.assertEqual([event["details"]["to"] for event in self.events(limit=2)], ["Three", "Two"])
-        self.assertEqual(self.client.get("/api/board/events?limit=0").status_code, 422)
+        self.assertEqual(self.client.get("/api/boards/board-user/events?limit=0").status_code, 422)
+        self.assertEqual(self.new_client().get("/api/boards/board-user/events").status_code, 401)
 
-        self.assertEqual(self.new_client().get("/api/board/events").status_code, 401)
-        with closing(sqlite3.connect(self.database_file)) as connection, connection:
-            connection.execute("INSERT INTO users (id, username) VALUES ('other', 'other')")
-            connection.execute("INSERT INTO boards (id, user_id) VALUES ('board-other', 'other')")
-            connection.execute(
-                """INSERT INTO board_events (board_id, board_version, actor_user_id, source, action,
-                   entity_type, entity_id, details, created_at)
-                   VALUES ('board-other', 1, 'other', 'user', 'card_created', 'card', 'x', '{}', '')"""
-            )
+        stranger = self.new_client()
+        self.sign_up("stranger", stranger)
+        self.assertEqual(stranger.get("/api/boards/board-user/events").status_code, 404)
+        other_board = self.first_board(stranger)
+        self.save(lambda board: board["columns"][0].update(title="Theirs"), other_board, stranger)
         self.assertEqual(len(self.events()), 3)
+        self.assertEqual(self.client.get(f"/api/boards/{other_board}/events").status_code, 404)
 
 
 if __name__ == "__main__":

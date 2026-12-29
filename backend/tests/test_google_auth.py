@@ -3,7 +3,9 @@ import hashlib
 import json
 import os
 import time
+import sqlite3
 import unittest
+from contextlib import closing
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
@@ -12,7 +14,8 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app import google_auth
-from tests.helpers import AppTestCase
+from app.database import MIGRATIONS
+from tests.helpers import AppTestCase, card, editable
 
 CLIENT_ID = "test-client.apps.googleusercontent.com"
 ALLOWED = "allowed@example.com"
@@ -130,15 +133,17 @@ class GoogleSignInTests(AppTestCase):
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         self.assertEqual(challenge, params["code_challenge"])
 
-        user_id = self.client.get("/api/me").json()["userId"]
-        self.assertNotEqual(user_id, "user")
-        document = self.client.get("/api/board").json()
-        self.assertEqual(document["user"]["username"], ALLOWED)
+        profile = self.client.get("/api/me").json()
+        self.assertNotEqual(profile["userId"], "user")
+        self.assertEqual(profile["username"], ALLOWED)
+        organizations = self.client.get("/api/orgs").json()["organizations"]
+        self.assertEqual([(org["name"], org["role"]) for org in organizations], [(f"{ALLOWED}'s workspace", "admin")])
+        board = self.board(self.first_board())
         self.assertEqual(
-            [column["title"] for column in document["board"]["columns"]],
+            [column["title"] for column in board["columns"]],
             ["Backlog", "Selected for Development", "In Progress", "Done"],
         )
-        self.assertNotIn("backlog", [column["id"] for column in document["board"]["columns"]])
+        self.assertNotIn("backlog", [column["id"] for column in board["columns"]])
 
     def test_second_sign_in_reuses_the_same_user(self) -> None:
         self.sign_in_with_google()
@@ -179,11 +184,62 @@ class GoogleSignInTests(AppTestCase):
             "wrong nonce": {"nonce": "other"},
             "wrong audience": {"aud": "someone-else"},
             "wrong issuer": {"iss": "https://evil.example.com"},
-            "expired": {"exp": int(time.time()) - 60},
+            # Well outside the allowed clock skew in both directions.
+            "expired": {"exp": int(time.time()) - 3600},
+            "issued in the future": {"iat": int(time.time()) + 3600},
         }
         for name, overrides in cases.items():
             with self.subTest(name):
                 self.assert_rejected(self.sign_in_with_google(**overrides))
+
+    def test_accepts_tokens_from_a_clock_slightly_out_of_step(self) -> None:
+        # Regression: this server's clock ran about a second behind Google's, so every fresh token's
+        # iat was "in the future" and every Google sign-in failed.
+        for offset in (1, 30, -30):
+            with self.subTest(offset=offset):
+                self.client.post("/api/logout")
+                now = int(time.time())
+                response = self.sign_in_with_google(iat=now + offset, exp=now + offset + 300)
+                self.assertEqual(response.headers["location"], "/")
+                self.assertEqual(self.client.get("/api/me").status_code, 200)
+
+    def test_failed_sign_ins_are_logged_with_a_reason_and_no_secrets(self) -> None:
+        with self.assertLogs("pm.auth", level="WARNING") as logs:
+            self.assert_rejected(self.sign_in_with_google(iat=int(time.time()) + 3600))
+            self.assert_rejected(self.sign_in_with_google(email="stranger@example.com"), "not_allowed")
+        first, second = (json.loads(line.split(":", 2)[2]) for line in logs.output)
+        self.assertEqual((first["event"], first["code"]), ("google_sign_in_failed", "failed"))
+        self.assertIn("ImmatureSignatureError", first["reason"])
+        self.assertEqual((second["code"], second["reason"]), ("not_allowed", "email not in GOOGLE_ALLOWED_EMAILS"))
+        self.assertNotIn("test-secret", "".join(logs.output))
+        self.assertNotIn("eyJ", "".join(logs.output))  # no JWT
+
+    def test_google_user_from_before_organizations_keeps_their_board(self) -> None:
+        # Regression for the version 7 to 8 upgrade: an existing Google account signs in afterwards
+        # and finds its old board in its new personal workspace.
+        legacy = self.database_file.parent / "v7.sqlite3"
+        with closing(sqlite3.connect(legacy)) as connection, connection:
+            for statements in MIGRATIONS[:7]:
+                for statement in statements:
+                    connection.execute(statement)
+            connection.execute("PRAGMA user_version = 7")
+            connection.execute(
+                "INSERT INTO users (id, username, email, google_sub, display_name) VALUES ('g1', ?, ?, 'google-subject-1', 'Ada')",
+                (ALLOWED, ALLOWED),
+            )
+            connection.execute("INSERT INTO boards VALUES ('board-g1', 'g1', 4)")
+            connection.execute("""INSERT INTO "columns" VALUES ('col-g1', 'board-g1', 'Doing', 0)""")
+            connection.execute("INSERT INTO cards (id, column_id, title, details, position) VALUES ('card-g1', 'col-g1', 'Old work', '', 0)")
+
+        with patch.dict(os.environ, {"DATABASE_PATH": str(legacy)}):
+            self.client = self.new_client()
+            response = self.sign_in_with_google(name="Ada")
+            self.assertEqual(response.headers["location"], "/")
+            self.assertEqual(self.client.get("/api/me").json()["userId"], "g1")
+            organizations = self.client.get("/api/orgs").json()["organizations"]
+            self.assertEqual([(org["name"], org["role"]) for org in organizations], [("Ada's workspace", "admin")])
+            board = self.board(self.first_board())
+            self.assertEqual((board["id"], board["version"], board["cards"][0]["title"]), ("board-g1", 4, "Old work"))
 
     def test_rejects_token_signed_by_another_key(self) -> None:
         self.google.signing_key = OTHER_KEY
@@ -215,22 +271,24 @@ class GoogleSignInTests(AppTestCase):
     def test_google_user_cannot_touch_another_users_board(self) -> None:
         owner = self.new_client()
         self.sign_in(owner)
-        owner_board = owner.get("/api/board").json()
-        owner_board["board"]["cards"] = [{"id": "owner-card", "columnId": "backlog", "title": "Private", "details": "", "position": 0}]
-        self.assertEqual(owner.put("/api/board", json=owner_board).status_code, 200)
+        self.save(lambda board: board.update(cards=[card("owner-card", "backlog", "Private", 0)]), client=owner)
 
         self.sign_in_with_google()
-        own = self.client.get("/api/board").json()
-        self.assertNotIn("Private", json.dumps(own))
+        self.assertEqual(self.client.get("/api/boards/board-user").status_code, 404)
+        own_id = self.first_board()
+        self.assertNotIn("Private", json.dumps(self.board(own_id)))
+        self.assertEqual(self.client.put("/api/boards/board-user", json=editable(self.board(client=owner))).status_code, 404)
 
-        stolen = {**own, "board": {**owner.get("/api/board").json()["board"], "userId": own["user"]["id"]}}
-        self.assertIn(self.client.put("/api/board", json=stolen).status_code, (403, 409))
-        hijack = json.loads(json.dumps(own))
-        hijack["board"]["columns"][0]["id"] = "backlog"
-        hijack["board"]["cards"] = [{"id": "owner-card", "columnId": "backlog", "title": "Taken", "details": "", "position": 0}]
-        self.assertEqual(self.client.put("/api/board", json=hijack).status_code, 409)
+        # Reusing the other board's column and card ids in a save to this board must not take them over.
+        def hijack(board: dict) -> None:
+            board["columns"][0]["id"] = "backlog"
+            board["cards"] = [card("owner-card", "backlog", "Taken", 0)]
+        self.assertEqual(self.put_board(hijack, own_id).status_code, 409)
+        def take_card(board: dict) -> None:
+            board["cards"] = [card("owner-card", board["columns"][0]["id"], "Taken", 0)]
+        self.assertEqual(self.put_board(take_card, own_id).status_code, 409)
 
-        after = owner.get("/api/board").json()["board"]
+        after = self.board(client=owner)
         self.assertEqual(after["cards"][0]["title"], "Private")
         self.assertIn("backlog", [column["id"] for column in after["columns"]])
 

@@ -5,6 +5,7 @@ import { sendChat, type AiOperation, type BoardProposal, type ChatTurn } from "@
 import type { BoardData } from "@/lib/kanban";
 
 type Props = {
+  boardId: string;
   open: boolean;
   board: BoardData;
   onClose: () => void;
@@ -41,7 +42,7 @@ const operationLabels = (operations: AiOperation[], board: BoardData) => {
   });
 };
 
-export const AiChatSidebar = ({ open, board, onClose, onConfirm }: Props) => {
+export const AiChatSidebar = ({ open, boardId, board, onClose, onConfirm }: Props) => {
   const [history, setHistory] = useState<ChatTurn[]>([]);
   const [message, setMessage] = useState("");
   const [proposal, setProposal] = useState<BoardProposal | null>(null);
@@ -55,7 +56,7 @@ export const AiChatSidebar = ({ open, board, onClose, onConfirm }: Props) => {
     setBusy(true);
     setError("");
     try {
-      const payload = await sendChat(prompt, history);
+      const payload = await sendChat(boardId, prompt, history);
       const turns: ChatTurn[] = [
         { role: "user", content: prompt },
         { role: "assistant", content: payload.assistantText },

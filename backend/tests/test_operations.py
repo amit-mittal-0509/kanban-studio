@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from app import backup
 from app.middleware import inline_script_hashes
-from app.rate_limit import AI_REQUEST_LIMIT, ai_requests
+from app.rate_limit import ai_requests
 from tests.helpers import AppTestCase
 
 
@@ -52,11 +52,11 @@ class RequestLogTests(AppTestCase):
     def test_one_line_per_request_without_secrets(self) -> None:
         self.sign_in()
         with self.assertLogs("pm.requests") as logs:
-            self.client.get("/api/board?token=secret-value")
+            self.client.get("/api/boards/board-user?token=secret-value")
             self.client.post("/api/login", json={"username": "user", "password": "wrong-password"})
         board, login = (json.loads(line.split(":", 2)[2]) for line in logs.output)
         self.assertEqual({key: board[key] for key in ("method", "path", "status", "user_id")},
-                         {"method": "GET", "path": "/api/board", "status": 200, "user_id": "user"})
+                         {"method": "GET", "path": "/api/boards/board-user", "status": 200, "user_id": "user"})
         self.assertIsInstance(board["duration_ms"], float)
         self.assertEqual((login["path"], login["status"], login["user_id"]), ("/api/login", 401, None))
         text = "\n".join(logs.output)
@@ -70,15 +70,15 @@ class AiRateLimitTests(AppTestCase):
         other = self.new_client()
         self.sign_in(other)
         with patch("app.main.complete", AsyncMock(return_value="4")) as complete:
-            for _ in range(AI_REQUEST_LIMIT):
+            for _ in range(ai_requests.limit):
                 self.assertEqual(self.client.post("/api/ai/connectivity").status_code, 200)
             limited = self.client.post("/api/ai/connectivity")
             self.assertEqual(limited.status_code, 429)
             self.assertGreater(int(limited.headers["retry-after"]), 0)
-            self.assertEqual(self.client.post("/api/ai/chat", json={"message": "hi", "history": []}).status_code, 429)
-            self.assertEqual(complete.await_count, AI_REQUEST_LIMIT)
+            self.assertEqual(self.client.post("/api/boards/board-user/ai/chat", json={"message": "hi", "history": []}).status_code, 429)
+            self.assertEqual(complete.await_count, ai_requests.limit)
 
-            ai_requests["user"] = [moment - 60 for moment in ai_requests["user"]]
+            ai_requests.hits["user"] = [moment - 60 for moment in ai_requests.hits["user"]]
             self.assertEqual(self.client.post("/api/ai/connectivity").status_code, 200)
 
 
@@ -89,12 +89,10 @@ class BackupTests(AppTestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def rename_first_column(self, title: str) -> None:
-        document = self.client.get("/api/board").json()
-        document["board"]["columns"][0]["title"] = title
-        self.assertEqual(self.client.put("/api/board", json=document).status_code, 200)
+        self.save(lambda board: board["columns"][0].update(title=title))
 
     def board_and_events(self) -> tuple[list, list]:
-        return self.client.get("/api/board").json()["board"]["columns"], self.client.get("/api/board/events").json()["events"]
+        return self.board()["columns"], self.client.get("/api/boards/board-user/events").json()["events"]
 
     def test_restore_brings_back_the_board_and_activity_log(self) -> None:
         self.rename_first_column("Backed up")
@@ -111,11 +109,13 @@ class BackupTests(AppTestCase):
 
     def test_restore_migrates_an_older_backup(self) -> None:
         old = self.folder / "old.sqlite3"
-        backup.backup(old)
         with closing(sqlite3.connect(old)) as connection, connection:
-            connection.execute("DROP TABLE board_events")
+            for statements in backup.MIGRATIONS[:-1]:
+                for statement in statements:
+                    connection.execute(statement)
             connection.execute(f"PRAGMA user_version = {len(backup.MIGRATIONS) - 1}")
         backup.restore(old)
+        self.sign_in()  # the restored database has no sessions
         with closing(sqlite3.connect(self.database_file)) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], len(backup.MIGRATIONS))
         self.rename_first_column("After restore")

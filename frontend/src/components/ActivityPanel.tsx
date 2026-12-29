@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { describeEvent, fetchEvents, type BoardEvent } from "@/lib/activityApi";
 
-type Props = { open: boolean; saving: boolean };
+type Props = { boardId: string; open: boolean; saving: boolean };
 
 // Recent board changes, newest first. Reloads when opened and after each save finishes.
-export const ActivityPanel = ({ open, saving }: Props) => {
+export const ActivityPanel = ({ boardId, open, saving }: Props) => {
   const [events, setEvents] = useState<BoardEvent[] | null>(null);
   const [error, setError] = useState(false);
 
   useEffect(() => {
     if (!open || saving) return;
     let active = true;
-    fetchEvents().then((loaded) => {
+    fetchEvents(boardId).then((loaded) => {
       if (!active) return;
       setEvents(loaded);
       setError(false);
@@ -21,7 +21,7 @@ export const ActivityPanel = ({ open, saving }: Props) => {
     return () => {
       active = false;
     };
-  }, [open, saving]);
+  }, [boardId, open, saving]);
 
   if (!open) return null;
   return (
@@ -35,7 +35,7 @@ export const ActivityPanel = ({ open, saving }: Props) => {
             <li key={event.id} className="flex flex-wrap items-baseline gap-2">
               <time dateTime={event.createdAt} className="text-xs text-[var(--gray-text)]">{new Date(event.createdAt).toLocaleString()}</time>
               {event.source === "ai" && <span className="rounded-full bg-[var(--secondary-purple)] px-2 text-xs font-semibold text-white">AI</span>}
-              <span className="text-[var(--navy-dark)]">{describeEvent(event)}</span>
+              <span className="text-[var(--navy-dark)]"><span className="font-semibold">{event.actorName}</span> {describeEvent(event)}</span>
             </li>
           ))}
         </ol>

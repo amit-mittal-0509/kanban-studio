@@ -1,8 +1,19 @@
+export type Priority = "low" | "medium" | "high" | "urgent";
+export const priorities: Priority[] = ["low", "medium", "high", "urgent"];
+
 export type Card = {
   id: string;
   title: string;
   details: string;
+  assigneeId: string | null;
+  priority: Priority;
+  // ISO date (YYYY-MM-DD) or null.
+  dueDate: string | null;
 };
+
+export const cardDefaults = { assigneeId: null, priority: "medium", dueDate: null } satisfies Omit<Card, "id" | "title" | "details">;
+
+export const newCard = (title: string, details: string): Card => ({ id: createId("card"), title, details, ...cardDefaults });
 
 export type Column = {
   id: string;
@@ -29,41 +40,49 @@ export const initialData: BoardData = {
   ],
   cards: {
     "card-1": {
+      ...cardDefaults,
       id: "card-1",
       title: "Align roadmap themes",
       details: "Draft quarterly themes with impact statements and metrics.",
     },
     "card-2": {
+      ...cardDefaults,
       id: "card-2",
       title: "Gather customer signals",
       details: "Review support tags, sales notes, and churn feedback.",
     },
     "card-3": {
+      ...cardDefaults,
       id: "card-3",
       title: "Prototype analytics view",
       details: "Sketch initial dashboard layout and key drill-downs.",
     },
     "card-4": {
+      ...cardDefaults,
       id: "card-4",
       title: "Refine status language",
       details: "Standardize column labels and tone across the board.",
     },
     "card-5": {
+      ...cardDefaults,
       id: "card-5",
       title: "Design card layout",
       details: "Add hierarchy and spacing for scanning dense lists.",
     },
     "card-6": {
+      ...cardDefaults,
       id: "card-6",
       title: "QA micro-interactions",
       details: "Verify hover, focus, and loading states.",
     },
     "card-7": {
+      ...cardDefaults,
       id: "card-7",
       title: "Ship marketing page",
       details: "Final copy approved and asset pack delivered.",
     },
     "card-8": {
+      ...cardDefaults,
       id: "card-8",
       title: "Close onboarding sprint",
       details: "Document release notes and share internally.",
@@ -161,9 +180,10 @@ export const moveCard = (
   });
 };
 
-export const createId = (prefix: string) => {
-  return `${prefix}-${crypto.randomUUID()}`;
-};
+// crypto.randomUUID() exists only in secure contexts (HTTPS or localhost), and the app may be opened
+// over plain HTTP on another host name; getRandomValues works everywhere.
+export const createId = (prefix: string) =>
+  `${prefix}-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 
 const updateColumn = (board: BoardData, columnId: string, update: (column: Column) => Column): BoardData => ({
   ...board,
@@ -197,3 +217,15 @@ export const deleteColumn = (board: BoardData, columnId: string): BoardData => (
   ...board,
   columns: board.columns.filter((column) => column.id !== columnId),
 });
+
+// Moves a card to the end of another column; returns the board unchanged if it is already there.
+export const moveCardToColumn = (board: BoardData, cardId: string, columnId: string): BoardData => {
+  if (board.columns.find((column) => column.id === columnId)?.cardIds.includes(cardId)) return board;
+  return {
+    ...board,
+    columns: board.columns.map((column) => {
+      const cardIds = column.cardIds.filter((id) => id !== cardId);
+      return { ...column, cardIds: column.id === columnId ? [...cardIds, cardId] : cardIds };
+    }),
+  };
+};

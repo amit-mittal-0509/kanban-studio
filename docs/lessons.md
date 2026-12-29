@@ -97,3 +97,22 @@
 - `ubuntu-latest` moves. It became Ubuntu 26.04, which Playwright 1.58 refuses (`--with-deps` cannot install its packages). Reproduce CI failures in a container of the same OS when the logs need sign-in to read.
 - Browsers treat plain HTTP on any host other than `localhost` or `127.0.0.1` as insecure, and `crypto.randomUUID()` is unavailable there. Browser tests that reached the app as `http://pm-e2e:8000` could not add cards. Run them from the app's network namespace (`--network container:pm-e2e`, then `127.0.0.1`), and do not rely on secure-context-only APIs for core features.
 - Copying a Windows `node_modules` folder through a bind mount took 13 minutes. Exclude it with `tar --exclude` and run `npm ci` inside the container.
+
+## Part 13, iteration 1: organizations, roles, boards, sign-up, card modal, comments (2026-12-29)
+
+- Check how a save writes rows before adding anything that references them. `replace_board` deleted and reinserted every card, so a `comments` table with `ON DELETE CASCADE` would have lost every comment on each save. Updating rows in place (after shifting positions out of the way of the unique constraints) keeps row identity; a test compares `rowid`s before and after a move.
+- An upsert can quietly take over another tenant's row. Insert ids that are new to the board with a plain `INSERT`, so an id that belongs to another board still fails with an integrity error (409) as it did before.
+- Rebuilding a table that others reference (SQLite cannot drop a `UNIQUE NOT NULL` column) needs `PRAGMA foreign_keys = OFF`, which cannot change inside a transaction. Turn it off before `BEGIN`, rebuild, and require an empty `PRAGMA foreign_key_check` before commit.
+- Return 404, not 403, to non-members, so ids from other organizations reveal nothing; return 403 only to members whose role is too low.
+- Order lists by insertion (`rowid`) when rows can share a timestamp. Two organizations created in the same second sorted by name.
+- dnd-kit's `attributes` give a sortable item `role="button"`. With a real button inside, the card became a button inside a button, and its accessible name included the inner one, which also made test locators ambiguous. Without a keyboard sensor the attributes add nothing, so cards use only the pointer listeners.
+- The new React lint rule treats any state update reachable synchronously from an effect as a cascading render, even through a called function. Start the work with a promise and update state in its callbacks.
+- An open page does not learn about memberships granted later. The organization list loads with the page, so a newly added member sees the organization after a reload.
+- A machine that sleeps makes background runs look hung ("Up 10 hours"). Check the processes and clocks inside the container before killing anything.
+
+## Fix: Google sign-in and clock skew (2026-12-29)
+
+- Allow clock skew when checking token times. PyJWT rejects an `iat` one second in the future unless `leeway` is set, and real clocks drift (here after the machine slept). The result was a total outage of Google sign-in that looked like a code regression.
+- Test fakes inherit your assumptions. The fake Google issued tokens with the server's own clock, so the tests could never see skew. Add cases with clocks out of step in both directions.
+- Swallowed errors need a log line. The callback turned every failure into a fixed code for the user and recorded nothing, so the diagnosis took measurements instead of one log read. Log the reason (never tokens or secrets) wherever an error becomes a user-facing code.
+- When a feature breaks after a release, first test whether your change broke it (here, replaying user creation on a copy of the live data), then look at what changed in the environment (clock, host, cookies).

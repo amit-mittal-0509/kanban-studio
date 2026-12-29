@@ -3,8 +3,9 @@ import os
 import secrets
 import time
 from contextlib import closing
+from typing import Annotated
 
-from fastapi import HTTPException, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 
 from app.database import connect_database
 from app.passwords import hash_password, verify_password
@@ -104,3 +105,6 @@ def require_user(request: Request) -> str:
         raise HTTPException(status_code=401, detail="Not authenticated")
     request.state.user_id = user_id  # for the request log
     return user_id
+
+
+CurrentUser = Annotated[str, Depends(require_user)]

@@ -1,12 +1,12 @@
-# Project Management MVP
+# Kanban Studio
 
 ## Run
 
 Start Docker Desktop or the Docker Engine. On macOS or Linux run `sh scripts/start-mac.sh` or `sh scripts/start-linux.sh`; on Windows run `powershell -ExecutionPolicy Bypass -File scripts/start-windows.ps1`. The app is served at <http://localhost:8000>. Stop it with the matching `stop` script.
 
-Sign in with `user` / `password`. The password is stored as a salted scrypt hash and sessions are stored on the server, so logging out ends the session everywhere. Five failed sign-ins for a username within five minutes are refused with HTTP 429 until the window passes. Set `COOKIE_SECURE=true` in `.env` if the app is served over HTTPS.
+Create an account on the sign-in page (username and password), or use the demo account `user` / `password`. Passwords are stored as a salted scrypt hash and sessions are stored on the server, so logging out ends the session everywhere. Five failed sign-ins for a username within five minutes are refused with HTTP 429 until the window passes. Set `COOKIE_SECURE=true` in `.env` if the app is served over HTTPS.
 
-Optional: Google sign-in for allowlisted emails, with one board per Google account. See [docs/googleClientSetup.md](docs/googleClientSetup.md) for the Google Cloud and `.env` setup. Open the app on `http://localhost:8000` (not `127.0.0.1`) when using it.
+Each account gets its own workspace (an organization). Create more organizations and boards from the sidebar; admins add other signed-up users under Members as admin, member (edits boards and comments), or viewer (read only). Optional: Google sign-in for allowlisted emails. See [docs/googleClientSetup.md](docs/googleClientSetup.md) for the Google Cloud and `.env` setup. Open the app on `http://localhost:8000` (not `127.0.0.1`) when using it.
 
 Board data is stored in the SQLite database at `/app/data/pm.sqlite3` inside the `pm-data` Docker volume.
 
